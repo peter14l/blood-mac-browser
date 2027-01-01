@@ -6,6 +6,7 @@ extern service Shim {
     fn window_set_title(win: u64, title: std.ffi.CStr) = "blood_window_set_title"
     fn surface_create(win: u64, tab_id: u64) -> u64 = "blood_surface_create"
     fn surface_resize(surf: u64, width: u32, height: u32, scale: f32) = "blood_surface_resize"
+    fn surface_present_rgba(surf: u64, rgba: [u8], width: u32, height: u32) = "blood_surface_present_rgba"
     fn surface_destroy(surf: u64) = "blood_surface_destroy"
     fn run_event_loop() = "blood_run_event_loop"
 }
@@ -14,13 +15,33 @@ pub fn default_window_title() -> str {
     "BloodBrowser (0.1.0)"
 }
 
+pub fn render_url_to_rgba(raw_url: str, width: u32, height: u32) -> Vec<u8> {
+    let url = parse_url(raw_url)
+    let html_src = if url.scheme == "about" {
+        builtin_about_page(url.host.clone())
+    } else {
+        builtin_about_page("home")
+    }
+    let dom = parse_html(html_src)
+    let css_text = "h1 { color: #dc2626; } .sub { color: #4b5563; }"
+    let rules = parse_css(css_text)
+    let styles = compute_styles(dom, rules)
+    let dl = build_display_list(dom, styles, width, height)
+    rasterize_display_list(dl, width, height)
+}
+
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("Starting BloodBrowser...\n")?
+    let w = 1024u32
+    let h = 680u32
+    let rgba = render_url_to_rgba("about:home", w, h)
+
     provide { blood_browser.Shim } {
         let _rc = Shim.init()
-        let win = Shim.window_create(c"BloodBrowser (0.1.0)", 1280, 800)
+        let win = Shim.window_create(c"BloodBrowser (0.1.0)", w, h)
         let surf = Shim.surface_create(win, 1)
-        Shim.surface_resize(surf, 1280, 800, 1.0)
+        Shim.surface_resize(surf, w, h, 1.0)
+        Shim.surface_present_rgba(surf, rgba.view_of(), w, h)
         Shim.run_event_loop()
         Shim.surface_destroy(surf)
     }
@@ -28,4 +49,9 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 test "default title" {
     assert default_window_title() == "BloodBrowser (0.1.0)"
+}
+
+test "end to end about:home render pipeline" {
+    let fb = render_url_to_rgba("about:home", 320, 200)
+    assert fb.len() == (320 * 200 * 4)
 }

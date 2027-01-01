@@ -1,0 +1,275 @@
+namespace blood_browser
+
+@derive(Copy)
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+@derive(Copy, Eq)
+pub enum DisplayMode {
+    Block,
+    Inline,
+    Flex,
+    None,
+}
+
+@derive(Copy)
+pub struct ComputedStyle {
+    pub display: DisplayMode,
+    pub color: Color,
+    pub background: Color,
+    pub font_size: f32,
+    pub bold: bool,
+    pub margin_top: f32,
+    pub margin_bottom: f32,
+    pub margin_left: f32,
+    pub margin_right: f32,
+    pub padding_top: f32,
+    pub padding_bottom: f32,
+    pub padding_left: f32,
+    pub padding_right: f32,
+    pub border_width: f32,
+    pub border_color: Color,
+}
+
+pub struct CssDecl {
+    pub property: str,
+    pub value: str,
+}
+
+pub struct CssRule {
+    pub selector: str,
+    pub decls: Vec<CssDecl>,
+}
+
+pub fn default_style_for_tag(tag: str) -> ComputedStyle {
+    let black = Color { r: 24, g: 24, b: 27, a: 255 }
+    let transparent = Color { r: 0, g: 0, b: 0, a: 0 }
+    let style = ComputedStyle {
+        display: .Block,
+        color: black,
+        background: transparent,
+        font_size: 16.0,
+        bold: false,
+        margin_top: 0.0,
+        margin_bottom: 0.0,
+        margin_left: 0.0,
+        margin_right: 0.0,
+        padding_top: 0.0,
+        padding_bottom: 0.0,
+        padding_left: 0.0,
+        padding_right: 0.0,
+        border_width: 0.0,
+        border_color: black,
+    }
+    if tag == "head" || tag == "style" || tag == "script" || tag == "meta" || tag == "title" {
+        style.display = .None
+    } else if tag == "span" || tag == "a" || tag == "strong" || tag == "em" || tag == "code" {
+        style.display = .Inline
+        if tag == "a" {
+            style.color = Color { r: 37, g: 99, b: 235, a: 255 }
+        }
+        if tag == "strong" {
+            style.bold = true
+        }
+    } else if tag == "h1" {
+        style.font_size = 32.0
+        style.bold = true
+        style.margin_top = 12.0
+        style.margin_bottom = 12.0
+    } else if tag == "h2" {
+        style.font_size = 24.0
+        style.bold = true
+        style.margin_top = 10.0
+        style.margin_bottom = 8.0
+    } else if tag == "p" {
+        style.margin_top = 6.0
+        style.margin_bottom = 8.0
+    } else if tag == "body" {
+        style.background = Color { r: 250, g: 250, b: 252, a: 255 }
+        style.padding_top = 20.0
+        style.padding_bottom = 20.0
+        style.padding_left = 24.0
+        style.padding_right = 24.0
+    }
+    style
+}
+
+fn hex_nibble(b: u8) -> u8 {
+    if b >= 48 && b <= 57 { return b - 48 }
+    if b >= 97 && b <= 102 { return b - 87 }
+    if b >= 65 && b <= 70 { return b - 55 }
+    0
+}
+
+pub fn parse_color(val: str) -> Option<Color> {
+    let v = std.text.ascii_lower_str(val.trim())
+    if v == "black" { return .Some(Color { r: 0, g: 0, b: 0, a: 255 }) }
+    if v == "white" { return .Some(Color { r: 255, g: 255, b: 255, a: 255 }) }
+    if v == "red" { return .Some(Color { r: 220, g: 38, b: 38, a: 255 }) }
+    if v == "blue" { return .Some(Color { r: 37, g: 99, b: 235, a: 255 }) }
+    if v == "green" { return .Some(Color { r: 22, g: 163, b: 74, a: 255 }) }
+    if v == "gray" || v == "grey" { return .Some(Color { r: 107, g: 114, b: 128, a: 255 }) }
+    if v == "transparent" { return .Some(Color { r: 0, g: 0, b: 0, a: 0 }) }
+    if v.starts_with("#") {
+        let hex = v[1..v.len()].clone()
+        if hex.len() == 6 {
+            let r = (hex_nibble(hex.byte(0)) * 16) + hex_nibble(hex.byte(1))
+            let g = (hex_nibble(hex.byte(2)) * 16) + hex_nibble(hex.byte(3))
+            let b = (hex_nibble(hex.byte(4)) * 16) + hex_nibble(hex.byte(5))
+            return .Some(Color { r: r, g: g, b: b, a: 255 })
+        }
+        if hex.len() == 3 {
+            let r = hex_nibble(hex.byte(0)) * 17
+            let g = hex_nibble(hex.byte(1)) * 17
+            let b = hex_nibble(hex.byte(2)) * 17
+            return .Some(Color { r: r, g: g, b: b, a: 255 })
+        }
+    }
+    .None
+}
+
+fn parse_px(val: str) -> Option<f32> {
+    let v = std.text.ascii_lower_str(val.trim())
+    let clean = if v.ends_with("px") { v[0..(v.len() - 2)].trim() } else { v }
+    if (try std.num.parse_f64(clean)) is .Ok(f) {
+        return .Some(f.to_f32())
+    }
+    .None
+}
+
+pub fn parse_css(css_text: str) -> Vec<CssRule> {
+    let rules = Vec.new<CssRule>()
+    let i = 0u64
+    let n = css_text.len()
+    while i < n {
+        let sel_start = i
+        while i < n && css_text.byte(i) != 123 {
+            i += 1
+        }
+        if i >= n { break }
+        let selector = css_text[sel_start..i].trim()
+        i += 1
+        let body_start = i
+        while i < n && css_text.byte(i) != 125 {
+            i += 1
+        }
+        let body = css_text[body_start..i].clone()
+        if i < n { i += 1 }
+
+        let decls = Vec.new<CssDecl>()
+        let parts = body.split(";")
+        let p = 0u64
+        while p < parts.len() {
+            let item = parts[p].trim()
+            if (try item.find(":")) is .Ok(colon) {
+                let prop = std.text.ascii_lower_str(item[0..colon].trim())
+                let val = item[(colon + 1)..item.len()].trim()
+                if !prop.is_empty() {
+                    decls.push(CssDecl { property: prop, value: val })
+                }
+            }
+            p += 1
+        }
+        if !selector.is_empty() {
+            rules.push(CssRule { selector: selector, decls: decls })
+        }
+    }
+    rules
+}
+
+fn selector_matches(dom: DomArena, node_id: u64, selector: str) -> bool {
+    let s = selector.trim()
+    if s.starts_with("#") {
+        let want = s[1..s.len()].clone()
+        if dom.get_attr(node_id, "id") is .Some(idv) {
+            return idv == want
+        }
+        return false
+    }
+    if s.starts_with(".") {
+        let want = s[1..s.len()].clone()
+        if dom.get_attr(node_id, "class") is .Some(clsv) {
+            let tokens = clsv.split(" ")
+            let i = 0u64
+            while i < tokens.len() {
+                if tokens[i] == want { return true }
+                i += 1
+            }
+        }
+        return false
+    }
+    dom.nodes[node_id].tag == std.text.ascii_lower_str(s)
+}
+
+pub fn compute_styles(dom: DomArena, rules: Vec<CssRule>) -> Vec<ComputedStyle> {
+    let styles = Vec.new<ComputedStyle>()
+    let i = 0u64
+    while i < dom.nodes.len() {
+        let st = default_style_for_tag(dom.nodes[i].tag.clone())
+        if dom.nodes[i].kind == .Element {
+            let r = 0u64
+            while r < rules.len() {
+                if selector_matches(dom, i, rules[r].selector.clone()) {
+                    let d = 0u64
+                    while d < rules[r].decls.len() {
+                        let decl = rules[r].decls[d]
+                        if decl.property == "color" {
+                            if parse_color(decl.value.clone()) is .Some(c) { st.color = c }
+                        } else if decl.property == "background" || decl.property == "background-color" {
+                            if parse_color(decl.value.clone()) is .Some(c) { st.background = c }
+                        } else if decl.property == "font-size" {
+                            if parse_px(decl.value.clone()) is .Some(px) { st.font_size = px }
+                        } else if decl.property == "padding" {
+                            if parse_px(decl.value.clone()) is .Some(px) {
+                                st.padding_top = px
+                                st.padding_bottom = px
+                                st.padding_left = px
+                                st.padding_right = px
+                            }
+                        } else if decl.property == "margin" {
+                            if parse_px(decl.value.clone()) is .Some(px) {
+                                st.margin_top = px
+                                st.margin_bottom = px
+                                st.margin_left = px
+                                st.margin_right = px
+                            }
+                        } else if decl.property == "display" {
+                            let dv = std.text.ascii_lower_str(decl.value.trim())
+                            if dv == "none" { st.display = .None }
+                            else if dv == "inline" { st.display = .Inline }
+                            else if dv == "flex" { st.display = .Flex }
+                            else if dv == "block" { st.display = .Block }
+                        }
+                        d += 1
+                    }
+                }
+                r += 1
+            }
+        }
+        styles.push(st)
+        i += 1
+    }
+    styles
+}
+
+test "css parser and cascade" {
+    let dom = parse_html("<body><h1 class=\"hero\">Hi</h1></body>")
+    let rules = parse_css(".hero { color: #ff0000; font-size: 40px; }")
+    let styles = compute_styles(dom, rules)
+    let found_h1 = false
+    let i = 0u64
+    while i < dom.nodes.len() {
+        if dom.nodes[i].tag == "h1" {
+            assert styles[i].color.r == 255
+            assert styles[i].color.g == 0
+            assert styles[i].font_size == 40.0
+            found_h1 = true
+        }
+        i += 1
+    }
+    assert found_h1
+}

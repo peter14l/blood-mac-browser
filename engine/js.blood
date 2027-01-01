@@ -1,0 +1,189 @@
+namespace blood_browser
+
+pub enum JsVal {
+    Undefined,
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(str),
+}
+
+pub enum JsOp {
+    PushNum(f64),
+    PushStr(str),
+    PushBool(bool),
+    LoadVar(str),
+    StoreVar(str),
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Eq,
+    JumpIfFalse(u64),
+    Jump(u64),
+    Log,
+    Pop,
+    Halt,
+}
+
+pub struct JsVm {
+    pub stack: Vec<JsVal>,
+    pub globals: Map<str, JsVal>,
+    pub logs: Vec<str>,
+}
+
+pub fn JsVm.new() -> JsVm {
+        JsVm {
+            stack: Vec.new<JsVal>(),
+            globals: Map.new<str, JsVal>(),
+            logs: Vec.new<str>(),
+        }
+    }
+
+pub fn JsVm.eval_ops(mut vm: JsVm, ops: Vec<JsOp>) -> JsVal {
+        let ip = 0u64
+        while ip < ops.len() {
+            match ops[ip] {
+                .PushNum(n) => { vm.stack.push(.Num(n)) }
+                .PushStr(s) => { vm.stack.push(.Str(s.clone())) }
+                .PushBool(b) => { vm.stack.push(.Bool(b)) }
+                .LoadVar(name) => {
+                    let v = vm.globals.get_cloned(name) ?? .Undefined
+                    vm.stack.push(v)
+                }
+                .StoreVar(name) => {
+                    let v = (try vm.stack.pop()).ok() ?? .Undefined
+                    vm.globals.insert(name.clone(), v)
+                }
+                .Add => {
+                    let b = (try vm.stack.pop()).ok() ?? .Num(0.0)
+                    let a = (try vm.stack.pop()).ok() ?? .Num(0.0)
+                    match (a, b) {
+                        (.Num(x), .Num(y)) => { vm.stack.push(.Num(x + y)) }
+                        (.Str(x), .Str(y)) => {
+                            let out = x
+                            out.push(y)
+                            vm.stack.push(.Str(out))
+                        }
+                        _ => { vm.stack.push(.Undefined) }
+                    }
+                }
+                .Sub => {
+                    let b = (try vm.stack.pop()).ok() ?? .Num(0.0)
+                    let a = (try vm.stack.pop()).ok() ?? .Num(0.0)
+                    match (a, b) {
+                        (.Num(x), .Num(y)) => { vm.stack.push(.Num(x - y)) }
+                        _ => { vm.stack.push(.Undefined) }
+                    }
+                }
+                .Mul => {
+                    let b = (try vm.stack.pop()).ok() ?? .Num(0.0)
+                    let a = (try vm.stack.pop()).ok() ?? .Num(0.0)
+                    match (a, b) {
+                        (.Num(x), .Num(y)) => { vm.stack.push(.Num(x * y)) }
+                        _ => { vm.stack.push(.Undefined) }
+                    }
+                }
+                .Div => {
+                    let b = (try vm.stack.pop()).ok() ?? .Num(1.0)
+                    let a = (try vm.stack.pop()).ok() ?? .Num(0.0)
+                    match (a, b) {
+                        (.Num(x), .Num(y)) => { vm.stack.push(.Num(x / y)) }
+                        _ => { vm.stack.push(.Undefined) }
+                    }
+                }
+                .Eq => {
+                    let b = (try vm.stack.pop()).ok() ?? .Undefined
+                    let a = (try vm.stack.pop()).ok() ?? .Undefined
+                    let eq = match (a, b) {
+                        (.Num(x), .Num(y)) => x == y,
+                        (.Bool(x), .Bool(y)) => x == y,
+                        (.Str(x), .Str(y)) => x == y,
+                        (.Null, .Null) => true,
+                        (.Undefined, .Undefined) => true,
+                        _ => false,
+                    }
+                    vm.stack.push(.Bool(eq))
+                }
+                .JumpIfFalse(target) => {
+                    let cond = (try vm.stack.pop()).ok() ?? .Bool(false)
+                    let truthy = match cond {
+                        .Bool(b) => b,
+                        .Num(n) => n != 0.0,
+                        .Str(s) => !s.is_empty(),
+                        _ => false,
+                    }
+                    if !truthy {
+                        ip = target
+                        continue
+                    }
+                }
+                .Jump(target) => {
+                    ip = target
+                    continue
+                }
+                .Log => {
+                    let v = (try vm.stack.pop()).ok() ?? .Undefined
+                    let txt = match v {
+                        .Num(n) => "${n}",
+                        .Str(s) => s,
+                        .Bool(b) => if b { "true" } else { "false" },
+                        .Null => "null",
+                        .Undefined => "undefined",
+                    }
+                    vm.logs.push(txt)
+                }
+                .Pop => {
+                    let _ = try vm.stack.pop()
+                }
+                .Halt => { break }
+            }
+            ip += 1
+        }
+        (try vm.stack.pop()).ok() ?? .Undefined
+    }
+
+pub fn eval_simple_js(src: str) -> Vec<str> {
+    let vm = JsVm.new()
+    let lines = src.split(";")
+    let i = 0u64
+    while i < lines.len() {
+        let stmt = lines[i].trim()
+        if stmt.starts_with("let ") {
+            let rest = stmt[4..stmt.len()].trim()
+            if (try rest.find("=")) is .Ok(eq) {
+                let name = rest[0..eq].trim()
+                let rhs = rest[(eq + 1)..rest.len()].trim()
+                if (try std.num.parse_f64(rhs)) is .Ok(n) {
+                    let ops = Vec.new<JsOp>()
+                    ops.push(.PushNum(n))
+                    ops.push(.StoreVar(name))
+                    ops.push(.Halt)
+                    let _ = vm.eval_ops(ops)
+                }
+            }
+        } else if stmt.starts_with("console.log(") && stmt.ends_with(")") {
+            let inner = stmt[12..(stmt.len() - 1)].trim()
+            let ops = Vec.new<JsOp>()
+            if (inner.starts_with("\"") && inner.ends_with("\"")) || (inner.starts_with("'") && inner.ends_with("'")) {
+                ops.push(.PushStr(inner[1..(inner.len() - 1)].clone()))
+            } else if (try std.num.parse_f64(inner)) is .Ok(n) {
+                ops.push(.PushNum(n))
+            } else {
+                ops.push(.LoadVar(inner))
+            }
+            ops.push(.Log)
+            ops.push(.Halt)
+            let _ = vm.eval_ops(ops)
+        }
+        i += 1
+    }
+    vm.logs
+}
+
+test "js vm arithmetic and console log" {
+    let logs = eval_simple_js("let x = 42; console.log(x); console.log(\"blood-js\");")
+    assert logs.len() == 2
+    assert logs[0] == "42.0"
+    assert logs[1] == "blood-js"
+}

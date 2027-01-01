@@ -1,12 +1,43 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <stdlib.h>
+#include <string.h>
 #include "../blood_shim.h"
 
 static HWND g_hwnd = NULL;
+static uint8_t* g_fb = NULL;
+static uint32_t g_fb_w = 0;
+static uint32_t g_fb_h = 0;
+
+static void blit_framebuffer(HDC hdc) {
+    if (!g_fb || g_fb_w == 0 || g_fb_h == 0) return;
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = (LONG)g_fb_w;
+    bmi.bmiHeader.biHeight = -(LONG)g_fb_h; // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    StretchDIBits(
+        hdc,
+        0, 0, (int)g_fb_w, (int)g_fb_h,
+        0, 0, (int)g_fb_w, (int)g_fb_h,
+        g_fb, &bmi, DIB_RGB_COLORS, SRCCOPY
+    );
+}
 
 static LRESULT CALLBACK blood_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            blit_framebuffer(hdc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
         case WM_DESTROY:
+            if (g_fb) { free(g_fb); g_fb = NULL; }
             PostQuitMessage(0);
             return 0;
         default:
@@ -62,6 +93,28 @@ void blood_surface_resize(BloodSurfaceHandle surf, uint32_t width, uint32_t heig
     (void)width;
     (void)height;
     (void)scale;
+}
+
+void blood_surface_present_rgba(BloodSurfaceHandle surf, const uint8_t* rgba, size_t byte_len, uint32_t width, uint32_t height) {
+    (void)surf;
+    if (!rgba || width == 0 || height == 0 || byte_len < (size_t)width * (size_t)height * 4) return;
+    size_t sz = (size_t)width * (size_t)height * 4;
+    uint8_t* bgra = (uint8_t*)malloc(sz);
+    if (!bgra) return;
+    // Convert RGBA -> BGRA for Windows GDI DIB
+    for (size_t i = 0; i < sz; i += 4) {
+        bgra[i]     = rgba[i + 2];
+        bgra[i + 1] = rgba[i + 1];
+        bgra[i + 2] = rgba[i];
+        bgra[i + 3] = rgba[i + 3];
+    }
+    if (g_fb) free(g_fb);
+    g_fb = bgra;
+    g_fb_w = width;
+    g_fb_h = height;
+    if (g_hwnd) {
+        InvalidateRect(g_hwnd, NULL, FALSE);
+    }
 }
 
 void blood_surface_destroy(BloodSurfaceHandle surf) {

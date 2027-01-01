@@ -1,0 +1,66 @@
+namespace blood_browser
+
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Map<str, str>,
+    pub body: str,
+}
+
+pub fn build_http_get(host: str, path: str) -> str {
+    let p = if path.is_empty() { "/" } else { path }
+    "GET ${p} HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: BloodBrowser/0.1\r\nAccept: text/html,*/*\r\nConnection: close\r\n\r\n"
+}
+
+pub fn parse_http_response(raw: str) -> HttpResponse {
+    let status = 200u16
+    let headers = Map.new<str, str>()
+    let body = ""
+
+    if (try raw.find("\r\n\r\n")) is .Ok(sep) {
+        let head = raw[0..sep].clone()
+        body = raw[(sep + 4)..raw.len()].clone()
+        let lines = head.split("\r\n")
+        if lines.len() > 0 {
+            let status_parts = lines[0].split(" ")
+            if status_parts.len() >= 2 {
+                let code_opt: Option<u64> = try std.num.parse_u64(status_parts[1])
+                if code_opt is .Some(code) {
+                    if code <= 999 { status = code.to_u16() }
+                }
+            }
+        }
+        let i = 1u64
+        while i < lines.len() {
+            if (try lines[i].find(":")) is .Ok(c) {
+                let k = std.text.ascii_lower_str(lines[i][0..c].trim())
+                let v = lines[i][(c + 1)..lines[i].len()].trim()
+                headers.insert(k, v)
+            }
+            i += 1
+        }
+    } else {
+        body = raw.clone()
+    }
+
+    HttpResponse {
+        status: status,
+        headers: headers,
+        body: body.clone(),
+    }
+}
+
+pub fn builtin_about_page(target: str) -> str {
+    if target == "blank" {
+        return "<html><body></body></html>"
+    }
+    "<html><head><title>BloodBrowser</title><style>h1 { color: #dc2626; } .sub { color: #4b5563; }</style></head><body><h1>BloodBrowser 0.1</h1><p class=\"sub\">Pure Blood HTML/CSS/Layout/JS Engine on macOS &amp; Windows.</p><p>Minimal storage footprint. Native Metal / Win32 shell.</p></body></html>"
+}
+
+test "http request and response parser" {
+    let req = build_http_get("example.com", "/hello")
+    assert req.starts_with("GET /hello HTTP/1.1\r\nHost: example.com")
+    let resp = parse_http_response("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<h1>Hi</h1>")
+    assert resp.status == 200
+    assert resp.headers.get_cloned("content-type") == .Some("text/html")
+    assert resp.body == "<h1>Hi</h1>"
+}

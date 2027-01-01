@@ -1,0 +1,239 @@
+namespace blood_browser
+
+@derive(Copy, Eq)
+pub enum NodeKind {
+    Document,
+    Element,
+    Text,
+}
+
+pub struct Attr {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct DomNode {
+    pub id: u64,
+    pub kind: NodeKind,
+    pub tag: str,
+    pub text: str,
+    pub attrs: Vec<Attr>,
+    pub parent: Option<u64>,
+    pub children: Vec<u64>,
+}
+
+pub struct DomArena {
+    pub nodes: Vec<DomNode>,
+}
+
+pub fn DomArena.new() -> DomArena {
+        let nodes = Vec.new<DomNode>()
+        nodes.push(DomNode {
+            id: 0,
+            kind: .Document,
+            tag: "#document",
+            text: "",
+            attrs: Vec.new<Attr>(),
+            parent: .None,
+            children: Vec.new<u64>(),
+        })
+        DomArena { nodes: nodes }
+    }
+
+pub fn DomArena.add_element(mut a: DomArena, parent_id: u64, tag: str, attrs: Vec<Attr>) -> u64 {
+        let id = a.nodes.len()
+        a.nodes.push(DomNode {
+            id: id,
+            kind: .Element,
+            tag: std.text.ascii_lower_str(tag),
+            text: "",
+            attrs: attrs.clone(),
+            parent: .Some(parent_id),
+            children: Vec.new<u64>(),
+        })
+        a.nodes[parent_id].children.push(id)
+        id
+    }
+
+pub fn DomArena.add_text(mut a: DomArena, parent_id: u64, text: str) -> u64 {
+        let id = a.nodes.len()
+        a.nodes.push(DomNode {
+            id: id,
+            kind: .Text,
+            tag: "#text",
+            text: text.clone(),
+            attrs: Vec.new<Attr>(),
+            parent: .Some(parent_id),
+            children: Vec.new<u64>(),
+        })
+        a.nodes[parent_id].children.push(id)
+        id
+    }
+
+pub fn DomArena.get_attr(a: DomArena, node_id: u64, attr_name: str) -> Option<str> {
+        let target = std.text.ascii_lower_str(attr_name)
+        let i = 0u64
+        while i < a.nodes[node_id].attrs.len() {
+            if a.nodes[node_id].attrs[i].name == target {
+                return .Some(a.nodes[node_id].attrs[i].value.clone())
+            }
+            i += 1
+        }
+        .None
+    }
+
+pub fn DomArena.find_by_id(a: DomArena, target_id: str) -> Option<u64> {
+        let i = 0u64
+        while i < a.nodes.len() {
+            if a.nodes[i].kind == .Element {
+                if a.get_attr(i, "id") is .Some(val) {
+                    if val == target_id {
+                        return .Some(i)
+                    }
+                }
+            }
+            i += 1
+        }
+        .None
+    }
+
+pub fn DomArena.collect_text(a: DomArena, node_id: u64, mut out: str) {
+        if a.nodes[node_id].kind == .Text {
+            out.push(a.nodes[node_id].text.clone())
+            return
+        }
+        let i = 0u64
+        while i < a.nodes[node_id].children.len() {
+            let cid = a.nodes[node_id].children[i]
+            a.collect_text(cid, mut out)
+            i += 1
+        }
+    }
+
+fn is_void_tag(tag: str) -> bool {
+    tag == "br" || tag == "hr" || tag == "img" || tag == "input" || tag == "meta" || tag == "link"
+}
+
+fn parse_attrs(raw: str) -> Vec<Attr> {
+    let attrs = Vec.new<Attr>()
+    let s = raw.trim()
+    let i = 0u64
+    let n = s.len()
+    while i < n {
+        while i < n && (s.byte(i) == 32 || s.byte(i) == 9 || s.byte(i) == 10 || s.byte(i) == 13) {
+            i += 1
+        }
+        if i >= n { break }
+        let name_start = i
+        while i < n && s.byte(i) != 61 && s.byte(i) != 32 && s.byte(i) != 9 {
+            i += 1
+        }
+        let name = std.text.ascii_lower_str(s[name_start..i].clone())
+        let value = ""
+        if i < n && s.byte(i) == 61 {
+            i += 1
+            if i < n && (s.byte(i) == 34 || s.byte(i) == 39) {
+                let quote = s.byte(i)
+                i += 1
+                let val_start = i
+                while i < n && s.byte(i) != quote {
+                    i += 1
+                }
+                value = s[val_start..i].clone()
+                if i < n { i += 1 }
+            } else {
+                let val_start = i
+                while i < n && s.byte(i) != 32 && s.byte(i) != 9 {
+                    i += 1
+                }
+                value = s[val_start..i].clone()
+            }
+        }
+        if !name.is_empty() {
+            attrs.push(Attr { name: name, value: value })
+        }
+    }
+    attrs
+}
+
+pub fn parse_html(input: str) -> DomArena {
+    let arena = DomArena.new()
+    let stack = Vec.new<u64>()
+    stack.push(0)
+
+    let i = 0u64
+    let n = input.len()
+    while i < n {
+        if input.byte(i) == 60 {
+            // '<'
+            if i + 3 < n && input[i..(i + 4)] == "<!--" {
+                let end = i + 4
+                while end + 2 < n && input[end..(end + 3)] != "-->" {
+                    end += 1
+                }
+                i = if end + 3 <= n { end + 3 } else { n }
+                continue
+            }
+            let close_gt = i + 1
+            while close_gt < n && input.byte(close_gt) != 62 {
+                close_gt += 1
+            }
+            let inside = input[(i + 1)..close_gt].trim()
+            i = if close_gt < n { close_gt + 1 } else { n }
+
+            if inside.is_empty() || inside.starts_with("!") {
+                continue
+            }
+            if inside.starts_with("/") {
+                let end_tag = std.text.ascii_lower_str(inside[1..inside.len()].trim())
+                if stack.len() > 1 {
+                    let top = stack[stack.len() - 1]
+                    if arena.nodes[top].tag == end_tag {
+                        let _ = try stack.pop()
+                    }
+                }
+                continue
+            }
+
+            let self_closing = inside.ends_with("/")
+            let clean = if self_closing { inside[0..(inside.len() - 1)].trim() } else { inside }
+            let sp = 0u64
+            while sp < clean.len() && clean.byte(sp) != 32 && clean.byte(sp) != 9 && clean.byte(sp) != 10 {
+                sp += 1
+            }
+            let tag = std.text.ascii_lower_str(clean[0..sp].clone())
+            let attr_str = if sp < clean.len() { clean[sp..clean.len()].clone() } else { "" }
+            let attrs = parse_attrs(attr_str)
+            let parent_id = stack[stack.len() - 1]
+            let elem_id = arena.add_element(parent_id, tag.clone(), attrs)
+            if !self_closing && !is_void_tag(tag) {
+                stack.push(elem_id)
+            }
+        } else {
+            let start = i
+            while i < n && input.byte(i) != 60 {
+                i += 1
+            }
+            let raw_text = input[start..i].clone()
+            let trimmed = raw_text.trim()
+            if !trimmed.is_empty() {
+                let parent_id = stack[stack.len() - 1]
+                let _ = arena.add_text(parent_id, trimmed)
+            }
+        }
+    }
+    arena
+}
+
+test "parse html document structure" {
+    let dom = parse_html("<html><body><h1 id=\"title\" class=\"hero\">Hello</h1><p>World</p></body></html>")
+    let title_id = dom.find_by_id("title")
+    assert title_id.is_some()
+    if title_id is .Some(tid) {
+        assert dom.nodes[tid].tag == "h1"
+        let txt = ""
+        dom.collect_text(tid, mut txt)
+        assert txt == "Hello"
+        assert dom.get_attr(tid, "class") == .Some("hero")
+    }
+}

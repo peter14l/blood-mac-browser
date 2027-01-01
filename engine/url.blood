@@ -1,0 +1,94 @@
+namespace blood_browser
+
+pub struct ParsedUrl {
+    pub scheme: str,
+    pub host: str,
+    pub port: u16,
+    pub path: str,
+    pub query: str,
+}
+
+pub fn parse_url(raw: str) -> ParsedUrl {
+    let trimmed = raw.trim()
+    if trimmed.starts_with("about:") {
+        let rest = trimmed[6..trimmed.len()].clone()
+        return ParsedUrl {
+            scheme: "about",
+            host: rest,
+            port: 0,
+            path: "/",
+            query: "",
+        }
+    }
+
+    let scheme = "https"
+    let rest = trimmed.clone()
+    if (try trimmed.find("://")) is .Ok(idx) {
+        scheme = trimmed[0..idx].clone()
+        rest = trimmed[(idx + 3)..trimmed.len()].clone()
+    } else if !trimmed.starts_with("/") {
+        // Bare domain like example.com -> default to https://
+        scheme = "https"
+    }
+
+    let query = ""
+    let before_query = rest.clone()
+    if (try rest.find("?")) is .Ok(q_idx) {
+        before_query = rest[0..q_idx].clone()
+        query = rest[(q_idx + 1)..rest.len()].clone()
+    }
+
+    let host_port = before_query.clone()
+    let path = "/"
+    if (try before_query.find("/")) is .Ok(slash_idx) {
+        host_port = before_query[0..slash_idx].clone()
+        path = before_query[slash_idx..before_query.len()].clone()
+        if path.is_empty() {
+            path = "/"
+        }
+    }
+
+    let host = host_port.clone()
+    let port = if scheme == "http" { 80u16 } else { 443u16 }
+    if (try host_port.find(":")) is .Ok(colon_idx) {
+        host = host_port[0..colon_idx].clone()
+        let port_str = host_port[(colon_idx + 1)..host_port.len()].clone()
+        let p_opt: Option<u64> = try std.num.parse_u64(port_str)
+        if p_opt is .Some(p) {
+            if p > 0 && p <= 65535 {
+                port = p.to_u16()
+            }
+        }
+    }
+
+    ParsedUrl {
+        scheme: scheme,
+        host: host.clone(),
+        port: port,
+        path: path.clone(),
+        query: query.clone(),
+    }
+}
+
+test "parse about url" {
+    let u = parse_url("about:home")
+    assert u.scheme == "about"
+    assert u.host == "home"
+}
+
+test "parse https url with port and query" {
+    let u = parse_url("https://example.com:8443/docs/index.html?v=1")
+    assert u.scheme == "https"
+    assert u.host == "example.com"
+    assert u.port == 8443
+    assert u.path == "/docs/index.html"
+    assert u.query == "v=1"
+}
+
+test "parse bare domain defaults to https 443" {
+    let u = parse_url("blood-lang.org/guide")
+    assert u.scheme == "https"
+    assert u.host == "blood-lang.org"
+    assert u.port == 443
+    assert u.path == "/guide"
+}

@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <CoreGraphics/CoreGraphics.h>
 #include "../blood_shim.h"
 
 @interface BloodBrowserView : NSView
@@ -15,7 +16,7 @@
         _metalLayer = [CAMetalLayer layer];
         _metalLayer.device = MTLCreateSystemDefaultDevice();
         _metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        _metalLayer.framebufferOnly = YES;
+        _metalLayer.framebufferOnly = NO;
         self.layer = _metalLayer;
     }
     return self;
@@ -77,6 +78,25 @@ void blood_surface_resize(BloodSurfaceHandle surf, uint32_t width, uint32_t heig
             g_browser_view.metalLayer.contentsScale = (CGFloat)scale;
             g_browser_view.metalLayer.drawableSize = CGSizeMake(width * scale, height * scale);
         }
+    }
+}
+
+void blood_surface_present_rgba(BloodSurfaceHandle surf, const uint8_t* rgba, size_t byte_len, uint32_t width, uint32_t height) {
+    (void)surf;
+    if (!rgba || width == 0 || height == 0 || byte_len < (size_t)width * (size_t)height * 4) return;
+    @autoreleasepool {
+        if (!g_browser_view || !g_browser_view.layer) return;
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, rgba, byte_len, NULL);
+        CGImageRef img = CGImageCreate(
+            width, height, 8, 32, (size_t)width * 4, cs,
+            kCGBitmapByteOrderDefault | kCGImageAlphaLast,
+            provider, NULL, false, kCGRenderingIntentDefault
+        );
+        g_browser_view.layer.contents = (__bridge id)img;
+        CGImageRelease(img);
+        CGDataProviderRelease(provider);
+        CGColorSpaceRelease(cs);
     }
 }
 
