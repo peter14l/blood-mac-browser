@@ -84,7 +84,7 @@ fn layout_node(
     if node.kind == .Text {
         let txt = node.text.clone()
         if txt.is_empty() { return (cur_x, cur_y, row_h) }
-        let cw_factor = if inherit_bold { 0.51 } else { 0.46 }
+        let cw_factor = if inherit_bold { 0.56 } else { 0.52 }
         let avg_cw = inherit_size * cw_factor
         let est_w = (txt.len().to_f32() * avg_cw) + 2.0
         let line_h = inherit_size * 1.45
@@ -120,7 +120,7 @@ fn layout_node(
                 })
             }
             let out_rh = if line_h > next_row_h { line_h } else { next_row_h }
-            return (draw_x + est_w + 10.0, draw_y, out_rh)
+            return (draw_x + est_w + 12.0, draw_y, out_rh)
         } else {
             if draw_x > area_x {
                 draw_x = area_x
