@@ -6,233 +6,1209 @@ pub enum JsVal {
     Bool(bool),
     Num(f64),
     Str(str),
+    Obj(u64),
+    Arr(u64),
+    Fn(u64),
+    NativeFn(str),
+    Symbol(u64),
 }
 
-pub enum JsOp {
-    PushNum(f64),
-    PushStr(str),
-    PushBool(bool),
-    LoadVar(str),
-    StoreVar(str),
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Eq,
-    JumpIfFalse(u64),
-    Jump(u64),
-    Log,
-    Pop,
-    Halt,
+pub struct JsObjData {
+    pub props: Map<str, JsVal>,
+    pub proto: Option<u64>,
+    pub dom_node: Option<u64>,
 }
 
-pub struct JsVm {
-    pub stack: Vec<JsVal>,
-    pub globals: Map<str, JsVal>,
-    pub logs: Vec<str>,
+pub struct JsArrData {
+    pub items: Vec<JsVal>,
 }
 
-pub fn JsVm.new() -> JsVm {
-        JsVm {
-            stack: Vec.new<JsVal>(),
-            globals: Map.new<str, JsVal>(),
-            logs: Vec.new<str>(),
-        }
-    }
+pub struct JsEnv {
+    pub vars: Map<str, JsVal>,
+    pub parent: Option<u64>,
+}
 
-pub fn JsVm.eval_ops(mut vm: JsVm, ops: Vec<JsOp>) -> JsVal {
-        let ip = 0u64
-        while ip < ops.len() {
-            match ops[ip] {
-                .PushNum(n) => { vm.stack.push(.Num(n)) }
-                .PushStr(s) => { vm.stack.push(.Str(s.clone())) }
-                .PushBool(b) => { vm.stack.push(.Bool(b)) }
-                .LoadVar(name) => {
-                    let v = vm.globals.get_cloned(name) ?? .Undefined
-                    vm.stack.push(v)
-                }
-                .StoreVar(name) => {
-                    let v = (try vm.stack.pop()).ok() ?? .Undefined
-                    vm.globals.insert(name.clone(), v)
-                }
-                .Add => {
-                    let b = (try vm.stack.pop()).ok() ?? .Num(0.0)
-                    let a = (try vm.stack.pop()).ok() ?? .Num(0.0)
-                    match (a, b) {
-                        (.Num(x), .Num(y)) => { vm.stack.push(.Num(x + y)) }
-                        (.Str(x), .Str(y)) => {
-                            let out = x
-                            out.push(y)
-                            vm.stack.push(.Str(out))
-                        }
-                        _ => { vm.stack.push(.Undefined) }
-                    }
-                }
-                .Sub => {
-                    let b = (try vm.stack.pop()).ok() ?? .Num(0.0)
-                    let a = (try vm.stack.pop()).ok() ?? .Num(0.0)
-                    match (a, b) {
-                        (.Num(x), .Num(y)) => { vm.stack.push(.Num(x - y)) }
-                        _ => { vm.stack.push(.Undefined) }
-                    }
-                }
-                .Mul => {
-                    let b = (try vm.stack.pop()).ok() ?? .Num(0.0)
-                    let a = (try vm.stack.pop()).ok() ?? .Num(0.0)
-                    match (a, b) {
-                        (.Num(x), .Num(y)) => { vm.stack.push(.Num(x * y)) }
-                        _ => { vm.stack.push(.Undefined) }
-                    }
-                }
-                .Div => {
-                    let b = (try vm.stack.pop()).ok() ?? .Num(1.0)
-                    let a = (try vm.stack.pop()).ok() ?? .Num(0.0)
-                    match (a, b) {
-                        (.Num(x), .Num(y)) => { vm.stack.push(.Num(x / y)) }
-                        _ => { vm.stack.push(.Undefined) }
-                    }
-                }
-                .Eq => {
-                    let b = (try vm.stack.pop()).ok() ?? .Undefined
-                    let a = (try vm.stack.pop()).ok() ?? .Undefined
-                    let eq = match (a, b) {
-                        (.Num(x), .Num(y)) => x == y,
-                        (.Bool(x), .Bool(y)) => x == y,
-                        (.Str(x), .Str(y)) => x == y,
-                        (.Null, .Null) => true,
-                        (.Undefined, .Undefined) => true,
-                        _ => false,
-                    }
-                    vm.stack.push(.Bool(eq))
-                }
-                .JumpIfFalse(target) => {
-                    let cond = (try vm.stack.pop()).ok() ?? .Bool(false)
-                    let truthy = match cond {
-                        .Bool(b) => b,
-                        .Num(n) => n != 0.0,
-                        .Str(s) => !s.is_empty(),
-                        _ => false,
-                    }
-                    if !truthy {
-                        ip = target
-                        continue
-                    }
-                }
-                .Jump(target) => {
-                    ip = target
-                    continue
-                }
-                .Log => {
-                    let v = (try vm.stack.pop()).ok() ?? .Undefined
-                    let txt = match v {
-                        .Num(n) => "${n}",
-                        .Str(s) => s,
-                        .Bool(b) => if b { "true" } else { "false" },
-                        .Null => "null",
-                        .Undefined => "undefined",
-                    }
-                    vm.logs.push(txt)
-                }
-                .Pop => {
-                    let _ = try vm.stack.pop()
-                }
-                .Halt => { break }
-            }
-            ip += 1
-        }
-        (try vm.stack.pop()).ok() ?? .Undefined
-    }
+@derive(Copy, Eq)
+pub enum TokKind {
+    Eof,
+    Num,
+    Str,
+    Ident,
+    Kw,
+    Sym,
+}
 
-pub fn eval_simple_js(src: str) -> Vec<str> {
-    let vm = JsVm.new()
-    let lines = src.split(";")
+pub struct JsTok {
+    pub kind: TokKind,
+    pub text: str,
+}
+
+fn is_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 36
+}
+
+fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+fn is_js_kw(s: str) -> bool {
+    s == "let" || s == "const" || s == "var" || s == "function" || s == "return" ||
+    s == "if" || s == "else" || s == "while" || s == "for" || s == "of" || s == "in" ||
+    s == "break" || s == "continue" || s == "try" || s == "catch" || s == "finally" ||
+    s == "throw" || s == "new" || s == "class" || s == "this" || s == "true" ||
+    s == "false" || s == "null" || s == "undefined" || s == "typeof" || s == "instanceof"
+}
+
+pub fn js_tokenize(src: str) -> Vec<JsTok> {
+    let toks = Vec.new<JsTok>()
     let i = 0u64
-    while i < lines.len() {
-        let stmt = lines[i].trim()
-        if stmt.starts_with("let ") {
-            let rest = stmt[4..stmt.len()].trim()
-            if (try rest.find("=")) is .Ok(eq) {
-                let name = rest[0..eq].trim()
-                let rhs = rest[(eq + 1)..rest.len()].trim()
-                if (try std.num.parse_f64(rhs)) is .Ok(n) {
-                    let ops = Vec.new<JsOp>()
-                    ops.push(.PushNum(n))
-                    ops.push(.StoreVar(name))
-                    ops.push(.Halt)
-                    let _ = vm.eval_ops(ops)
+    let n = src.len()
+    while i < n {
+        let b = src.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 { i += 1; continue }
+        if b == 47 && i + 1 < n && src.byte(i + 1) == 47 {
+            while i < n && src.byte(i) != 10 { i += 1 }
+            continue
+        }
+        if b == 47 && i + 1 < n && src.byte(i + 1) == 42 {
+            i += 2
+            while i + 1 < n && !(src.byte(i) == 42 && src.byte(i + 1) == 47) { i += 1 }
+            i = if i + 2 <= n { i + 2 } else { n }
+            continue
+        }
+        if b == 34 || b == 39 || b == 96 {
+            let q = b
+            i += 1
+            let out = std.bytes.Bytes.new()
+            while i < n && src.byte(i) != q {
+                if src.byte(i) == 92 && i + 1 < n {
+                    i += 1
+                    let esc = src.byte(i)
+                    if esc == 110 { out.push_byte(10u8) }
+                    else if esc == 114 { out.push_byte(13u8) }
+                    else if esc == 116 { out.push_byte(9u8) }
+                    else { out.push_byte(esc) }
+                    i += 1
+                } else {
+                    out.push_byte(src.byte(i))
+                    i += 1
                 }
             }
-        } else if stmt.starts_with("console.log(") && stmt.ends_with(")") {
-            let inner = stmt[12..(stmt.len() - 1)].trim()
-            let ops = Vec.new<JsOp>()
-            if (inner.starts_with("\"") && inner.ends_with("\"")) || (inner.starts_with("'") && inner.ends_with("'")) {
-                ops.push(.PushStr(inner[1..(inner.len() - 1)].clone()))
-            } else if (try std.num.parse_f64(inner)) is .Ok(n) {
-                ops.push(.PushNum(n))
-            } else {
-                ops.push(.LoadVar(inner))
+            if i < n { i += 1 }
+            let s_val = (try out.to_str()).ok() ?? ""
+            toks.push(JsTok { kind: .Str, text: s_val })
+            continue
+        }
+        if b >= 48 && b <= 57 {
+            let start = i
+            while i < n && ((src.byte(i) >= 48 && src.byte(i) <= 57) || src.byte(i) == 46 || src.byte(i) == 120 || src.byte(i) == 88 || (src.byte(i) >= 97 && src.byte(i) <= 102) || (src.byte(i) >= 65 && src.byte(i) <= 70)) {
+                i += 1
             }
-            ops.push(.Log)
-            ops.push(.Halt)
-            let _ = vm.eval_ops(ops)
+            toks.push(JsTok { kind: .Num, text: src[start..i].clone() })
+            continue
+        }
+        if is_ident_start(b) {
+            let start = i
+            while i < n && is_ident_cont(src.byte(i)) { i += 1 }
+            let word = src[start..i].clone()
+            let k = if is_js_kw(word.clone()) { TokKind.Kw } else { TokKind.Ident }
+            toks.push(JsTok { kind: k, text: word })
+            continue
+        }
+        // Multi-char operators
+        if i + 2 < n {
+            let t3 = if src.is_char_boundary(i) && src.is_char_boundary(i + 3) { src[i..(i + 3)].clone() } else { "" }
+            if t3 == "===" || t3 == "!==" {
+                toks.push(JsTok { kind: .Sym, text: t3 })
+                i += 3
+                continue
+            }
+        }
+        if i + 1 < n {
+            let t2 = if src.is_char_boundary(i) && src.is_char_boundary(i + 2) { src[i..(i + 2)].clone() } else { "" }
+            if t2 == "==" || t2 == "!=" || t2 == "<=" || t2 == ">=" || t2 == "&&" || t2 == "||" || t2 == "??" || t2 == "=>" || t2 == "+=" || t2 == "-=" || t2 == "++" || t2 == "--" {
+                toks.push(JsTok { kind: .Sym, text: t2 })
+                i += 2
+                continue
+            }
+        }
+        if src.is_char_boundary(i) && src.is_char_boundary(i + 1) {
+            toks.push(JsTok { kind: .Sym, text: src[i..(i + 1)].clone() })
         }
         i += 1
     }
-    vm.logs
+    toks.push(JsTok { kind: .Eof, text: "" })
+    toks
+}
+
+pub enum JsExpr {
+    Lit(JsVal),
+    Ident(str),
+    This,
+    ArrLit(Vec<u64>),
+    ObjLit(Vec<str>, Vec<u64>),
+    Unary(str, u64),
+    Bin(str, u64, u64),
+    Assign(u64, u64),
+    Member(u64, str),
+    Index(u64, u64),
+    Call(u64, Vec<u64>),
+    NewCall(u64, Vec<u64>),
+    Ternary(u64, u64, u64),
+    FnExpr(Vec<str>, Vec<u64>),
+}
+
+pub enum JsStmt {
+    ExprStmt(u64),
+    VarDecl(str, Option<u64>),
+    Block(Vec<u64>),
+    If(u64, u64, Option<u64>),
+    While(u64, u64),
+    For(Option<u64>, Option<u64>, Option<u64>, u64),
+    Return(Option<u64>),
+    Throw(u64),
+    TryCatch(u64, str, u64),
+    FnDecl(str, Vec<str>, Vec<u64>),
+    Break,
+    Continue,
+}
+
+pub struct JsFnData {
+    pub name: str,
+    pub params: Vec<str>,
+    pub body: Vec<u64>,
+    pub env_id: u64,
+}
+
+pub struct JsAst {
+    pub exprs: Vec<JsExpr>,
+    pub stmts: Vec<JsStmt>,
+}
+
+pub struct JsParser {
+    pub toks: Vec<JsTok>,
+    pub pos: u64,
+    pub ast: JsAst,
+}
+
+fn JsParser.cur(p: JsParser) -> JsTok {
+    if p.pos < p.toks.len() { p.toks[p.pos].clone() } else { JsTok { kind: .Eof, text: "" } }
+}
+
+fn JsParser.peek(p: JsParser, offset: u64) -> JsTok {
+    let idx = p.pos + offset
+    if idx < p.toks.len() { p.toks[idx].clone() } else { JsTok { kind: .Eof, text: "" } }
+}
+
+fn JsParser.bump(mut p: JsParser) -> JsTok {
+    let t = p.cur()
+    if p.pos < p.toks.len() { p.pos += 1 }
+    t
+}
+
+fn JsParser.eat(mut p: JsParser, text: str) -> bool {
+    if p.cur().text == text { p.pos += 1; return true }
+    false
+}
+
+fn JsParser.add_expr(mut p: JsParser, move e: JsExpr) -> u64 {
+    let id = p.ast.exprs.len()
+    p.ast.exprs.push(move e)
+    id
+}
+
+fn JsParser.add_stmt(mut p: JsParser, move s: JsStmt) -> u64 {
+    let id = p.ast.stmts.len()
+    p.ast.stmts.push(move s)
+    id
+}
+
+fn JsParser.parse_expr(mut p: JsParser) -> u64 {
+    p.parse_assign()
+}
+
+fn JsParser.parse_assign(mut p: JsParser) -> u64 {
+    let lhs = p.parse_ternary()
+    if p.eat("=") {
+        let rhs = p.parse_assign()
+        return p.add_expr(.Assign(lhs, rhs))
+    }
+    if p.eat("+=") {
+        let rhs = p.parse_assign()
+        let sum = p.add_expr(.Bin("+", lhs, rhs))
+        return p.add_expr(.Assign(lhs, sum))
+    }
+    if p.eat("-=") {
+        let rhs = p.parse_assign()
+        let diff = p.add_expr(.Bin("-", lhs, rhs))
+        return p.add_expr(.Assign(lhs, diff))
+    }
+    lhs
+}
+
+fn JsParser.parse_ternary(mut p: JsParser) -> u64 {
+    let cond = p.parse_or()
+    if p.eat("?") {
+        let t = p.parse_assign()
+        let _ = p.eat(":")
+        let f = p.parse_assign()
+        return p.add_expr(.Ternary(cond, t, f))
+    }
+    cond
+}
+
+fn JsParser.parse_or(mut p: JsParser) -> u64 {
+    let lhs = p.parse_and()
+    while p.cur().text == "||" || p.cur().text == "??" {
+        let op = p.bump().text
+        let rhs = p.parse_and()
+        lhs = p.add_expr(.Bin(op, lhs, rhs))
+    }
+    lhs
+}
+
+fn JsParser.parse_and(mut p: JsParser) -> u64 {
+    let lhs = p.parse_eq()
+    while p.eat("&&") {
+        let rhs = p.parse_eq()
+        lhs = p.add_expr(.Bin("&&", lhs, rhs))
+    }
+    lhs
+}
+
+fn JsParser.parse_eq(mut p: JsParser) -> u64 {
+    let lhs = p.parse_rel()
+    while p.cur().text == "===" || p.cur().text == "!==" || p.cur().text == "==" || p.cur().text == "!=" {
+        let op = p.bump().text
+        let rhs = p.parse_rel()
+        lhs = p.add_expr(.Bin(op, lhs, rhs))
+    }
+    lhs
+}
+
+fn JsParser.parse_rel(mut p: JsParser) -> u64 {
+    let lhs = p.parse_add()
+    while p.cur().text == "<" || p.cur().text == "<=" || p.cur().text == ">" || p.cur().text == ">=" || p.cur().text == "instanceof" {
+        let op = p.bump().text
+        let rhs = p.parse_add()
+        lhs = p.add_expr(.Bin(op, lhs, rhs))
+    }
+    lhs
+}
+
+fn JsParser.parse_add(mut p: JsParser) -> u64 {
+    let lhs = p.parse_mul()
+    while p.cur().text == "+" || p.cur().text == "-" {
+        let op = p.bump().text
+        let rhs = p.parse_mul()
+        lhs = p.add_expr(.Bin(op, lhs, rhs))
+    }
+    lhs
+}
+
+fn JsParser.parse_mul(mut p: JsParser) -> u64 {
+    let lhs = p.parse_unary()
+    while p.cur().text == "*" || p.cur().text == "/" || p.cur().text == "%" {
+        let op = p.bump().text
+        let rhs = p.parse_unary()
+        lhs = p.add_expr(.Bin(op, lhs, rhs))
+    }
+    lhs
+}
+
+fn JsParser.parse_unary(mut p: JsParser) -> u64 {
+    if p.cur().text == "!" || p.cur().text == "-" || p.cur().text == "typeof" {
+        let op = p.bump().text
+        let inner = p.parse_unary()
+        return p.add_expr(.Unary(op, inner))
+    }
+    if p.eat("new") {
+        let callee = p.parse_primary()
+        while p.cur().text == "." {
+            let _ = p.bump()
+            let m = p.bump().text
+            callee = p.add_expr(.Member(callee, m))
+        }
+        let args = Vec.new<u64>()
+        if p.eat("(") {
+            while p.cur().text != ")" && p.cur().kind != .Eof {
+                args.push(p.parse_assign())
+                if !p.eat(",") { break }
+            }
+            let _ = p.eat(")")
+        }
+        return p.add_expr(.NewCall(callee, args))
+    }
+    p.parse_postfix()
+}
+
+fn JsParser.parse_postfix(mut p: JsParser) -> u64 {
+    let expr = p.parse_primary()
+    while true {
+        if p.eat(".") {
+            let prop = p.bump().text
+            expr = p.add_expr(.Member(expr, prop))
+        } else if p.eat("[") {
+            let idx = p.parse_expr()
+            let _ = p.eat("]")
+            expr = p.add_expr(.Index(expr, idx))
+        } else if p.eat("(") {
+            let args = Vec.new<u64>()
+            while p.cur().text != ")" && p.cur().kind != .Eof {
+                args.push(p.parse_assign())
+                if !p.eat(",") { break }
+            }
+            let _ = p.eat(")")
+            expr = p.add_expr(.Call(expr, args))
+        } else if p.eat("++") {
+            let one = p.add_expr(.Lit(.Num(1.0)))
+            let sum = p.add_expr(.Bin("+", expr, one))
+            expr = p.add_expr(.Assign(expr, sum))
+        } else if p.eat("--") {
+            let one = p.add_expr(.Lit(.Num(1.0)))
+            let diff = p.add_expr(.Bin("-", expr, one))
+            expr = p.add_expr(.Assign(expr, diff))
+        } else {
+            break
+        }
+    }
+    expr
+}
+
+fn JsParser.parse_fn_body(mut p: JsParser) -> Vec<u64> {
+    let body = Vec.new<u64>()
+    let _ = p.eat("{")
+    while p.cur().text != "}" && p.cur().kind != .Eof {
+        body.push(p.parse_stmt())
+    }
+    let _ = p.eat("}")
+    body
+}
+
+fn JsParser.parse_primary(mut p: JsParser) -> u64 {
+    let t = p.cur()
+    if t.kind == .Num {
+        let _ = p.bump()
+        let f_opt: Option<f64> = try std.num.parse_f64(t.text)
+        return p.add_expr(.Lit(.Num(f_opt ?? 0.0)))
+    }
+    if t.kind == .Str {
+        let _ = p.bump()
+        return p.add_expr(.Lit(.Str(t.text)))
+    }
+    if t.text == "true" { let _ = p.bump(); return p.add_expr(.Lit(.Bool(true))) }
+    if t.text == "false" { let _ = p.bump(); return p.add_expr(.Lit(.Bool(false))) }
+    if t.text == "null" { let _ = p.bump(); return p.add_expr(.Lit(.Null)) }
+    if t.text == "undefined" { let _ = p.bump(); return p.add_expr(.Lit(.Undefined)) }
+    if t.text == "this" { let _ = p.bump(); return p.add_expr(.This) }
+    if t.text == "function" {
+        let _ = p.bump()
+        if p.cur().kind == .Ident { let _ = p.bump() }
+        let _ = p.eat("(")
+        let params = Vec.new<str>()
+        while p.cur().text != ")" && p.cur().kind != .Eof {
+            params.push(p.bump().text.clone())
+            if !p.eat(",") { break }
+        }
+        let _ = p.eat(")")
+        let body = p.parse_fn_body()
+        return p.add_expr(.FnExpr(params, body))
+    }
+    if t.text == "[" {
+        let _ = p.bump()
+        let items = Vec.new<u64>()
+        while p.cur().text != "]" && p.cur().kind != .Eof {
+            items.push(p.parse_assign())
+            if !p.eat(",") { break }
+        }
+        let _ = p.eat("]")
+        return p.add_expr(.ArrLit(items))
+    }
+    if t.text == "{" {
+        let _ = p.bump()
+        let keys = Vec.new<str>()
+        let vals = Vec.new<u64>()
+        while p.cur().text != "}" && p.cur().kind != .Eof {
+            let kt = p.bump()
+            let key = kt.text
+            if p.eat(":") {
+                vals.push(p.parse_assign())
+            } else {
+                vals.push(p.add_expr(.Ident(key.clone())))
+            }
+            keys.push(key)
+            if !p.eat(",") { break }
+        }
+        let _ = p.eat("}")
+        return p.add_expr(.ObjLit(keys, vals))
+    }
+    if t.text == "(" {
+        // Check arrow function (a, b) => ...
+        let saved = p.pos
+        let _ = p.bump()
+        let maybe_params = Vec.new<str>()
+        let is_arrow_params = true
+        while p.cur().text != ")" && p.cur().kind != .Eof {
+            if p.cur().kind != .Ident { is_arrow_params = false; break }
+            maybe_params.push(p.bump().text.clone())
+            if !p.eat(",") { break }
+        }
+        if is_arrow_params && p.eat(")") && p.eat("=>") {
+            let body = if p.cur().text == "{" {
+                p.parse_fn_body()
+            } else {
+                let e = p.parse_assign()
+                let bs = Vec.new<u64>()
+                bs.push(p.add_stmt(.Return(.Some(e))))
+                bs
+            }
+            return p.add_expr(.FnExpr(maybe_params, body))
+        }
+        p.pos = saved + 1
+        let e = p.parse_expr()
+        let _ = p.eat(")")
+        return e
+    }
+    if t.kind == .Ident && p.peek(1).text == "=>" {
+        let param = p.bump().text
+        let _ = p.eat("=>")
+        let params = Vec.new<str>()
+        params.push(param)
+        let body = if p.cur().text == "{" {
+            p.parse_fn_body()
+        } else {
+            let e = p.parse_assign()
+            let bs = Vec.new<u64>()
+            bs.push(p.add_stmt(.Return(.Some(e))))
+            bs
+        }
+        return p.add_expr(.FnExpr(params, body))
+    }
+    let _ = p.bump()
+    p.add_expr(.Ident(t.text))
+}
+
+fn JsParser.parse_stmt(mut p: JsParser) -> u64 {
+    let t = p.cur()
+    if t.text == ";" { let _ = p.bump(); return p.add_stmt(.Block(Vec.new<u64>())) }
+    if t.text == "{" {
+        let stmts = p.parse_fn_body()
+        return p.add_stmt(.Block(stmts))
+    }
+    if t.text == "let" || t.text == "const" || t.text == "var" {
+        let _ = p.bump()
+        let name = p.bump().text
+        let init: Option<u64> = if p.eat("=") { .Some(p.parse_assign()) } else { .None }
+        let _ = p.eat(";")
+        return p.add_stmt(.VarDecl(name, init))
+    }
+    if t.text == "function" {
+        let _ = p.bump()
+        let name = p.bump().text
+        let _ = p.eat("(")
+        let params = Vec.new<str>()
+        while p.cur().text != ")" && p.cur().kind != .Eof {
+            params.push(p.bump().text.clone())
+            if !p.eat(",") { break }
+        }
+        let _ = p.eat(")")
+        let body = p.parse_fn_body()
+        return p.add_stmt(.FnDecl(name, params, body))
+    }
+    if t.text == "class" {
+        let _ = p.bump()
+        let cname = p.bump().text
+        let _ = p.eat("{")
+        let ctor_params = Vec.new<str>()
+        let ctor_body = Vec.new<u64>()
+        while p.cur().text != "}" && p.cur().kind != .Eof {
+            let mname = p.bump().text
+            let _ = p.eat("(")
+            let mparams = Vec.new<str>()
+            while p.cur().text != ")" && p.cur().kind != .Eof {
+                mparams.push(p.bump().text.clone())
+                if !p.eat(",") { break }
+            }
+            let _ = p.eat(")")
+            let mbody = p.parse_fn_body()
+            if mname == "constructor" {
+                ctor_params = mparams
+                ctor_body = mbody
+            }
+        }
+        let _ = p.eat("}")
+        return p.add_stmt(.FnDecl(cname, ctor_params, ctor_body))
+    }
+    if t.text == "if" {
+        let _ = p.bump()
+        let _ = p.eat("(")
+        let cond = p.parse_expr()
+        let _ = p.eat(")")
+        let th = p.parse_stmt()
+        let el: Option<u64> = if p.eat("else") { .Some(p.parse_stmt()) } else { .None }
+        return p.add_stmt(.If(cond, th, el))
+    }
+    if t.text == "while" {
+        let _ = p.bump()
+        let _ = p.eat("(")
+        let cond = p.parse_expr()
+        let _ = p.eat(")")
+        let body = p.parse_stmt()
+        return p.add_stmt(.While(cond, body))
+    }
+    if t.text == "for" {
+        let _ = p.bump()
+        let _ = p.eat("(")
+        let init: Option<u64> = if p.cur().text == ";" { let _ = p.bump(); .None } else { .Some(p.parse_stmt()) }
+        let cond: Option<u64> = if p.cur().text == ";" { .None } else { .Some(p.parse_expr()) }
+        let _ = p.eat(";")
+        let step: Option<u64> = if p.cur().text == ")" { .None } else { .Some(p.parse_expr()) }
+        let _ = p.eat(")")
+        let body = p.parse_stmt()
+        return p.add_stmt(.For(init, cond, step, body))
+    }
+    if t.text == "return" {
+        let _ = p.bump()
+        let val: Option<u64> = if p.cur().text == ";" || p.cur().text == "}" || p.cur().kind == .Eof { .None } else { .Some(p.parse_expr()) }
+        let _ = p.eat(";")
+        return p.add_stmt(.Return(val))
+    }
+    if t.text == "throw" {
+        let _ = p.bump()
+        let val = p.parse_expr()
+        let _ = p.eat(";")
+        return p.add_stmt(.Throw(val))
+    }
+    if t.text == "try" {
+        let _ = p.bump()
+        let try_b = p.parse_stmt()
+        let catch_var = "_err"
+        let catch_b = p.add_stmt(.Block(Vec.new<u64>()))
+        if p.eat("catch") {
+            if p.eat("(") {
+                catch_var = p.bump().text
+                let _ = p.eat(")")
+            }
+            catch_b = p.parse_stmt()
+        }
+        if p.eat("finally") {
+            let _ = p.parse_stmt()
+        }
+        return p.add_stmt(.TryCatch(try_b, catch_var, catch_b))
+    }
+    if t.text == "break" { let _ = p.bump(); let _ = p.eat(";"); return p.add_stmt(.Break) }
+    if t.text == "continue" { let _ = p.bump(); let _ = p.eat(";"); return p.add_stmt(.Continue) }
+
+    let e = p.parse_expr()
+    let _ = p.eat(";")
+    p.add_stmt(.ExprStmt(e))
+}
+
+pub enum JsFlow {
+    Normal(JsVal),
+    Ret(JsVal),
+    Throw(JsVal),
+    Brk,
+    Cont,
+}
+
+pub struct JsRuntime {
+    pub ast: JsAst,
+    pub objs: Vec<JsObjData>,
+    pub arrs: Vec<JsArrData>,
+    pub fns: Vec<JsFnData>,
+    pub envs: Vec<JsEnv>,
+    pub logs: Vec<str>,
+    pub next_sym: u64,
+    pub dom: DomArena,
+    pub wd_tests_total: u64,
+    pub wd_tests_passed: u64,
+    pub wd_tests_failed: u64,
+    pub wd_report: Vec<str>,
+}
+
+pub fn JsRuntime.new_with_dom(move dom: DomArena) -> JsRuntime {
+    let envs = Vec.new<JsEnv>()
+    envs.push(JsEnv { vars: Map.new<str, JsVal>(), parent: .None })
+    let rt = JsRuntime {
+        ast: JsAst { exprs: Vec.new<JsExpr>(), stmts: Vec.new<JsStmt>() },
+        objs: Vec.new<JsObjData>(),
+        arrs: Vec.new<JsArrData>(),
+        fns: Vec.new<JsFnData>(),
+        envs: envs,
+        logs: Vec.new<str>(),
+        next_sym: 1,
+        dom: dom,
+        wd_tests_total: 0,
+        wd_tests_passed: 0,
+        wd_tests_failed: 0,
+        wd_report: Vec.new<str>(),
+    }
+    rt.install_builtins()
+    rt
+}
+
+pub fn JsRuntime.alloc_obj(mut rt: JsRuntime, dom_node: Option<u64>) -> u64 {
+    let id = rt.objs.len()
+    rt.objs.push(JsObjData { props: Map.new<str, JsVal>(), proto: .None, dom_node: dom_node })
+    id
+}
+
+pub fn JsRuntime.alloc_arr(mut rt: JsRuntime, move items: Vec<JsVal>) -> u64 {
+    let id = rt.arrs.len()
+    rt.arrs.push(JsArrData { items: items })
+    id
+}
+
+pub fn JsRuntime.to_str(rt: JsRuntime, v: JsVal) -> str {
+    match v {
+        .Undefined => "undefined",
+        .Null => "null",
+        .Bool(b) => if b { "true" } else { "false" },
+        .Num(n) => {
+            let as_i = n.to_i64()
+            if as_i.to_f64() == n { "${as_i}" } else { "${n}" }
+        }
+        .Str(s) => s.clone(),
+        .Obj(id) => {
+            if id < rt.objs.len() {
+                if rt.objs[id].props.get_cloned("message") is .Some(m) {
+                    return rt.to_str(m)
+                }
+            }
+            "[object Object]"
+        }
+        .Arr(id) => {
+            if id < rt.arrs.len() {
+                let out = ""
+                let i = 0u64
+                while i < rt.arrs[id].items.len() {
+                    if i > 0 { out.push(",") }
+                    out.push(rt.to_str(rt.arrs[id].items[i].clone()))
+                    i += 1
+                }
+                return out
+            }
+            ""
+        }
+        .Fn(_) => "[Function]",
+        .NativeFn(name) => "[NativeFunction ${name}]",
+        .Symbol(id) => "Symbol(${id})",
+    }
+}
+
+pub fn JsRuntime.is_truthy(rt: JsRuntime, v: JsVal) -> bool {
+    let _ = rt
+    match v {
+        .Undefined => false,
+        .Null => false,
+        .Bool(b) => b,
+        .Num(n) => n != 0.0,
+        .Str(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+pub fn js_to_num(v: JsVal) -> f64 {
+    match v {
+        .Num(n) => n,
+        .Bool(b) => if b { 1.0 } else { 0.0 },
+        .Str(s) => (try std.num.parse_f64(s.trim())).ok() ?? 0.0,
+        _ => 0.0,
+    }
+}
+
+pub fn JsRuntime.env_get(rt: JsRuntime, env_id: u64, name: str) -> JsVal {
+    let cur = Option.Some(env_id)
+    while cur is .Some(eid) {
+        if rt.envs[eid].vars.get_cloned(name.clone()) is .Some(v) {
+            return v
+        }
+        cur = rt.envs[eid].parent
+    }
+    .Undefined
+}
+
+pub fn JsRuntime.env_set(mut rt: JsRuntime, env_id: u64, name: str, val: JsVal) {
+    let cur = Option.Some(env_id)
+    while cur is .Some(eid) {
+        if rt.envs[eid].vars.contains(name.clone()) {
+            rt.envs[eid].vars.insert(name.clone(), val.clone())
+            return
+        }
+        cur = rt.envs[eid].parent
+    }
+    rt.envs[env_id].vars.insert(name.clone(), val.clone())
+}
+
+fn js_val_eq(a: JsVal, b: JsVal) -> bool {
+    match (a, b) {
+        (.Undefined, .Undefined) => true,
+        (.Null, .Null) => true,
+        (.Bool(x), .Bool(y)) => x == y,
+        (.Num(x), .Num(y)) => x == y,
+        (.Str(x), .Str(y)) => x == y,
+        (.Obj(x), .Obj(y)) => x == y,
+        (.Arr(x), .Arr(y)) => x == y,
+        (.Fn(x), .Fn(y)) => x == y,
+        (.Symbol(x), .Symbol(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn JsRuntime.get_prop(rt: JsRuntime, obj_val: JsVal, prop: str) -> JsVal {
+    match obj_val {
+        .Obj(oid) => {
+            if oid < rt.objs.len() {
+                if rt.objs[oid].dom_node is .Some(nid) {
+                    if prop == "tagName" { return .Str(rt.dom.nodes[nid].tag.clone()) }
+                    if prop == "textContent" || prop == "innerText" {
+                        let out = ""
+                        rt.dom.collect_text(nid, mut out)
+                        return .Str(out)
+                    }
+                    if prop == "id" { return .Str(rt.dom.get_attr(nid, "id") ?? "") }
+                    if prop == "className" { return .Str(rt.dom.get_attr(nid, "class") ?? "") }
+                }
+                if rt.objs[oid].props.get_cloned(prop.clone()) is .Some(v) { return v }
+            }
+            .Undefined
+        }
+        .Arr(aid) => {
+            if prop == "length" && aid < rt.arrs.len() {
+                return .Num(rt.arrs[aid].items.len().to_f64())
+            }
+            if prop == "push" { return .NativeFn("Array.push") }
+            if prop == "pop" { return .NativeFn("Array.pop") }
+            if prop == "join" { return .NativeFn("Array.join") }
+            if prop == "slice" { return .NativeFn("Array.slice") }
+            if prop == "indexOf" { return .NativeFn("Array.indexOf") }
+            if prop == "forEach" { return .NativeFn("Array.forEach") }
+            if prop == "map" { return .NativeFn("Array.map") }
+            if prop == "filter" { return .NativeFn("Array.filter") }
+            .Undefined
+        }
+        .Str(s) => {
+            if prop == "length" { return .Num(s.len().to_f64()) }
+            if prop == "trim" { return .NativeFn("Str.trim") }
+            if prop == "split" { return .NativeFn("Str.split") }
+            if prop == "slice" { return .NativeFn("Str.slice") }
+            if prop == "indexOf" { return .NativeFn("Str.indexOf") }
+            if prop == "includes" { return .NativeFn("Str.includes") }
+            if prop == "toLowerCase" { return .NativeFn("Str.lower") }
+            if prop == "toUpperCase" { return .NativeFn("Str.upper") }
+            if prop == "replace" { return .NativeFn("Str.replace") }
+            .Undefined
+        }
+        _ => .Undefined,
+    }
+}
+
+fn JsRuntime.set_prop(mut rt: JsRuntime, obj_val: JsVal, prop: str, val: JsVal) {
+    if obj_val is .Obj(oid) {
+        if oid < rt.objs.len() {
+            if rt.objs[oid].dom_node is .Some(nid) {
+                if prop == "textContent" || prop == "innerText" || prop == "innerHTML" {
+                    rt.dom.nodes[nid].children.clear()
+                    let _ = rt.dom.add_text(nid, rt.to_str(val.clone()))
+                }
+            }
+            rt.objs[oid].props.insert(prop.clone(), val.clone())
+        }
+    }
+}
+
+fn JsRuntime.call_fn_val(mut rt: JsRuntime, callee: JsVal, this_val: JsVal, args: Vec<JsVal>) -> JsFlow {
+    match callee {
+        .Fn(fid) => {
+            let f = rt.fns[fid].clone()
+            let new_eid = rt.envs.len()
+            let vars = Map.new<str, JsVal>()
+            vars.insert("this", this_val.clone())
+            let p = 0u64
+            while p < f.params.len() {
+                let aval = if p < args.len() { args[p].clone() } else { JsVal.Undefined }
+                vars.insert(f.params[p].clone(), aval)
+                p += 1
+            }
+            rt.envs.push(JsEnv { vars: vars, parent: .Some(f.env_id) })
+            let i = 0u64
+            while i < f.body.len() {
+                let fl = rt.exec_stmt(f.body[i], new_eid)
+                match fl {
+                    .Ret(rv) => { return .Normal(rv) }
+                    .Throw(tv) => { return .Throw(tv) }
+                    _ => {}
+                }
+                i += 1
+            }
+            .Normal(.Undefined)
+        }
+        .NativeFn(name) => rt.call_native(name, this_val, args),
+        _ => .Normal(.Undefined),
+    }
+}
+
+fn JsRuntime.eval_expr(mut rt: JsRuntime, eid: u64, env_id: u64) -> JsFlow {
+    let e = rt.ast.exprs[eid].clone()
+    match e {
+        .Lit(v) => .Normal(v),
+        .Ident(name) => .Normal(rt.env_get(env_id, name)),
+        .This => .Normal(rt.env_get(env_id, "this")),
+        .ArrLit(items) => {
+            let out = Vec.new<JsVal>()
+            let i = 0u64
+            while i < items.len() {
+                match rt.eval_expr(items[i], env_id) {
+                    .Normal(v) => { out.push(v) }
+                    other => { return other }
+                }
+                i += 1
+            }
+            let aid = rt.alloc_arr(move out)
+            .Normal(.Arr(aid))
+        }
+        .ObjLit(keys, vals) => {
+            let oid = rt.alloc_obj(.None)
+            let i = 0u64
+            while i < keys.len() {
+                match rt.eval_expr(vals[i], env_id) {
+                    .Normal(v) => { rt.objs[oid].props.insert(keys[i].clone(), v) }
+                    other => { return other }
+                }
+                i += 1
+            }
+            .Normal(.Obj(oid))
+        }
+        .Unary(op, inner_id) => {
+            let v = match rt.eval_expr(inner_id, env_id) {
+                .Normal(x) => x,
+                other => { return other }
+            }
+            if op == "!" { return .Normal(.Bool(!rt.is_truthy(v))) }
+            if op == "-" { return .Normal(.Num(0.0 - js_to_num(v))) }
+            if op == "typeof" {
+                let ts = match v {
+                    .Undefined => "undefined",
+                    .Null => "object",
+                    .Bool(_) => "boolean",
+                    .Num(_) => "number",
+                    .Str(_) => "string",
+                    .Fn(_) => "function",
+                    .NativeFn(_) => "function",
+                    .Symbol(_) => "symbol",
+                    _ => "object",
+                }
+                return .Normal(.Str(ts))
+            }
+            .Normal(.Undefined)
+        }
+        .Bin(op, lid, rid) => {
+            let lv = match rt.eval_expr(lid, env_id) {
+                .Normal(x) => x,
+                other => { return other }
+            }
+            if op == "&&" {
+                if !rt.is_truthy(lv.clone()) { return .Normal(lv) }
+                return rt.eval_expr(rid, env_id)
+            }
+            if op == "||" {
+                if rt.is_truthy(lv.clone()) { return .Normal(lv) }
+                return rt.eval_expr(rid, env_id)
+            }
+            if op == "??" {
+                match lv {
+                    .Null => { return rt.eval_expr(rid, env_id) }
+                    .Undefined => { return rt.eval_expr(rid, env_id) }
+                    _ => { return .Normal(lv) }
+                }
+            }
+            let rv = match rt.eval_expr(rid, env_id) {
+                .Normal(x) => x,
+                other => { return other }
+            }
+            if op == "+" {
+                if (lv is .Str(_)) || (rv is .Str(_)) {
+                    return .Normal(.Str("${rt.to_str(lv)}${rt.to_str(rv)}"))
+                }
+                return .Normal(.Num(js_to_num(lv) + js_to_num(rv)))
+            }
+            if op == "-" { return .Normal(.Num(js_to_num(lv) - js_to_num(rv))) }
+            if op == "*" { return .Normal(.Num(js_to_num(lv) * js_to_num(rv))) }
+            if op == "/" { return .Normal(.Num(js_to_num(lv) / js_to_num(rv))) }
+            if op == "%" {
+                let a = js_to_num(lv).to_i64()
+                let b = js_to_num(rv).to_i64()
+                return .Normal(.Num(if b != 0 { (a % b).to_f64() } else { 0.0 }))
+            }
+            if op == "===" || op == "==" { return .Normal(.Bool(js_val_eq(lv, rv))) }
+            if op == "!==" || op == "!=" { return .Normal(.Bool(!js_val_eq(lv, rv))) }
+            if op == "<" { return .Normal(.Bool(js_to_num(lv) < js_to_num(rv))) }
+            if op == "<=" { return .Normal(.Bool(js_to_num(lv) <= js_to_num(rv))) }
+            if op == ">" { return .Normal(.Bool(js_to_num(lv) > js_to_num(rv))) }
+            if op == ">=" { return .Normal(.Bool(js_to_num(lv) >= js_to_num(rv))) }
+            .Normal(.Undefined)
+        }
+        .Assign(lid, rid) => {
+            let rv = match rt.eval_expr(rid, env_id) {
+                .Normal(x) => x,
+                other => { return other }
+            }
+            match rt.ast.exprs[lid] {
+                .Ident(name) => { rt.env_set(env_id, name, rv.clone()) }
+                .Member(obj_e, prop) => {
+                    if rt.eval_expr(obj_e, env_id) is .Normal(ov) {
+                        rt.set_prop(ov, prop, rv.clone())
+                    }
+                }
+                .Index(arr_e, idx_e) => {
+                    if rt.eval_expr(arr_e, env_id) is .Normal(av) {
+                        if rt.eval_expr(idx_e, env_id) is .Normal(iv) {
+                            if av is .Arr(aid) {
+                                let idx = js_to_num(iv).to_u64()
+                                if idx < rt.arrs[aid].items.len() {
+                                    rt.arrs[aid].items[idx] = rv.clone()
+                                }
+                            } else if av is .Obj(oid) {
+                                rt.objs[oid].props.insert(rt.to_str(iv), rv.clone())
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            .Normal(rv)
+        }
+        .Member(obj_e, prop) => {
+            match rt.eval_expr(obj_e, env_id) {
+                .Normal(ov) => .Normal(rt.get_prop(ov, prop)),
+                other => other,
+            }
+        }
+        .Index(obj_e, idx_e) => {
+            let ov = match rt.eval_expr(obj_e, env_id) { .Normal(x) => x, other => { return other } }
+            let iv = match rt.eval_expr(idx_e, env_id) { .Normal(x) => x, other => { return other } }
+            match ov {
+                .Arr(aid) => {
+                    let idx = js_to_num(iv).to_u64()
+                    if aid < rt.arrs.len() && idx < rt.arrs[aid].items.len() {
+                        return .Normal(rt.arrs[aid].items[idx].clone())
+                    }
+                    .Normal(.Undefined)
+                }
+                .Str(s) => {
+                    let idx = js_to_num(iv).to_u64()
+                    if idx < s.len() && s.is_char_boundary(idx) && s.is_char_boundary(idx + 1) {
+                        return .Normal(.Str(s[idx..(idx + 1)].clone()))
+                    }
+                    .Normal(.Undefined)
+                }
+                .Obj(_) => .Normal(rt.get_prop(ov, rt.to_str(iv))),
+                _ => .Normal(.Undefined),
+            }
+        }
+        .Call(callee_e, arg_ids) => {
+            let this_val = JsVal.Undefined
+            let callee_val = JsVal.Undefined
+            match rt.ast.exprs[callee_e] {
+                .Member(obj_e, prop) => {
+                    this_val = match rt.eval_expr(obj_e, env_id) { .Normal(x) => x, other => { return other } }
+                    callee_val = rt.get_prop(this_val.clone(), prop)
+                }
+                _ => {
+                    callee_val = match rt.eval_expr(callee_e, env_id) { .Normal(x) => x, other => { return other } }
+                }
+            }
+            let args = Vec.new<JsVal>()
+            let i = 0u64
+            while i < arg_ids.len() {
+                match rt.eval_expr(arg_ids[i], env_id) {
+                    .Normal(v) => { args.push(v) }
+                    other => { return other }
+                }
+                i += 1
+            }
+            rt.call_fn_val(callee_val, this_val, args)
+        }
+        .NewCall(callee_e, arg_ids) => {
+            let callee_val = match rt.eval_expr(callee_e, env_id) { .Normal(x) => x, other => { return other } }
+            let args = Vec.new<JsVal>()
+            let i = 0u64
+            while i < arg_ids.len() {
+                match rt.eval_expr(arg_ids[i], env_id) {
+                    .Normal(v) => { args.push(v) }
+                    other => { return other }
+                }
+                i += 1
+            }
+            if callee_val is .NativeFn(cname) {
+                return rt.call_native("new ${cname}", .Undefined, args)
+            }
+            let inst_id = rt.alloc_obj(.None)
+            let inst = JsVal.Obj(inst_id)
+            match rt.call_fn_val(callee_val, inst.clone(), args) {
+                .Throw(tv) => .Throw(tv),
+                _ => .Normal(inst),
+            }
+        }
+        .Ternary(cid, tid, fid) => {
+            let cv = match rt.eval_expr(cid, env_id) { .Normal(x) => x, other => { return other } }
+            if rt.is_truthy(cv) { rt.eval_expr(tid, env_id) } else { rt.eval_expr(fid, env_id) }
+        }
+        .FnExpr(params, body) => {
+            let fid = rt.fns.len()
+            rt.fns.push(JsFnData { name: "", params: params.clone(), body: body.clone(), env_id: env_id })
+            .Normal(.Fn(fid))
+        }
+    }
+}
+
+fn JsRuntime.exec_stmt(mut rt: JsRuntime, sid: u64, env_id: u64) -> JsFlow {
+    let s = rt.ast.stmts[sid]
+    match s {
+        .ExprStmt(eid) => rt.eval_expr(eid, env_id),
+        .VarDecl(name, init) => {
+            let val = if init is .Some(eid) {
+                match rt.eval_expr(eid, env_id) {
+                    .Normal(v) => v,
+                    other => { return other }
+                }
+            } else { JsVal.Undefined }
+            rt.envs[env_id].vars.insert(name.clone(), val)
+            .Normal(.Undefined)
+        }
+        .Block(stmts) => {
+            let i = 0u64
+            let last = JsVal.Undefined
+            while i < stmts.len() {
+                match rt.exec_stmt(stmts[i], env_id) {
+                    .Normal(v) => { last = v }
+                    other => { return other }
+                }
+                i += 1
+            }
+            .Normal(last)
+        }
+        .If(cid, tid, eid_opt) => {
+            let cv = match rt.eval_expr(cid, env_id) { .Normal(x) => x, other => { return other } }
+            if rt.is_truthy(cv) {
+                return rt.exec_stmt(tid, env_id)
+            } else if eid_opt is .Some(eid) {
+                return rt.exec_stmt(eid, env_id)
+            }
+            .Normal(.Undefined)
+        }
+        .While(cid, body_id) => {
+            let iters = 0u64
+            while iters < 100000 {
+                let cv = match rt.eval_expr(cid, env_id) { .Normal(x) => x, other => { return other } }
+                if !rt.is_truthy(cv) { break }
+                match rt.exec_stmt(body_id, env_id) {
+                    .Ret(rv) => { return .Ret(rv) }
+                    .Throw(tv) => { return .Throw(tv) }
+                    .Brk => { break }
+                    _ => {}
+                }
+                iters += 1
+            }
+            .Normal(.Undefined)
+        }
+        .For(init_opt, cond_opt, step_opt, body_id) => {
+            if init_opt is .Some(isid) {
+                match rt.exec_stmt(isid, env_id) {
+                    .Throw(tv) => { return .Throw(tv) }
+                    _ => {}
+                }
+            }
+            let iters = 0u64
+            while iters < 100000 {
+                if cond_opt is .Some(ceid) {
+                    let cv = match rt.eval_expr(ceid, env_id) { .Normal(x) => x, other => { return other } }
+                    if !rt.is_truthy(cv) { break }
+                }
+                match rt.exec_stmt(body_id, env_id) {
+                    .Ret(rv) => { return .Ret(rv) }
+                    .Throw(tv) => { return .Throw(tv) }
+                    .Brk => { break }
+                    _ => {}
+                }
+                if step_opt is .Some(seid) {
+                    let _ = rt.eval_expr(seid, env_id)
+                }
+                iters += 1
+            }
+            .Normal(.Undefined)
+        }
+        .Return(val_opt) => {
+            let v = if val_opt is .Some(eid) {
+                match rt.eval_expr(eid, env_id) { .Normal(x) => x, other => { return other } }
+            } else { JsVal.Undefined }
+            .Ret(v)
+        }
+        .Throw(eid) => {
+            let v = match rt.eval_expr(eid, env_id) { .Normal(x) => x, other => { return other } }
+            .Throw(v)
+        }
+        .TryCatch(try_sid, catch_var, catch_sid) => {
+            match rt.exec_stmt(try_sid, env_id) {
+                .Throw(err) => {
+                    rt.envs[env_id].vars.insert(catch_var.clone(), err)
+                    rt.exec_stmt(catch_sid, env_id)
+                }
+                other => other,
+            }
+        }
+        .FnDecl(name, params, body) => {
+            let fid = rt.fns.len()
+            rt.fns.push(JsFnData { name: name.clone(), params: params.clone(), body: body.clone(), env_id: env_id })
+            rt.envs[env_id].vars.insert(name.clone(), .Fn(fid))
+            .Normal(.Fn(fid))
+        }
+        .Break => .Brk,
+        .Continue => .Cont,
+    }
+}
+
+pub fn JsRuntime.eval_src(mut rt: JsRuntime, src: str) -> JsFlow {
+    let toks = js_tokenize(src)
+    let p = JsParser { toks: toks, pos: 0, ast: rt.ast }
+    let top_stmts = Vec.new<u64>()
+    while p.cur().kind != .Eof {
+        top_stmts.push(p.parse_stmt())
+    }
+    rt.ast = p.ast
+    let last = JsVal.Undefined
+    let i = 0u64
+    while i < top_stmts.len() {
+        match rt.exec_stmt(top_stmts[i], 0u64) {
+            .Normal(v) => { last = v }
+            .Ret(v) => { return .Normal(v) }
+            .Throw(tv) => { return .Throw(tv) }
+            _ => {}
+        }
+        i += 1
+    }
+    .Normal(last)
+}
+
+pub fn eval_simple_js(src: str) -> Vec<str> {
+    let rt = JsRuntime.new_with_dom(DomArena.new())
+    let _ = rt.eval_src(src)
+    rt.logs
 }
 
 pub fn eval_dom_scripts(mut dom: DomArena, script_src: str) -> Vec<str> {
-    let vm = JsVm.new()
-    let lines = script_src.split(";")
-    let i = 0u64
-    while i < lines.len() {
-        let stmt = lines[i].trim()
-        if stmt.starts_with("document.getElementById(") {
-            if (try stmt.find(".innerText")) is .Ok(it_idx) {
-                let id_part = stmt[24..it_idx].trim()
-                let clean_id = id_part.replace(")", "").replace("\"", "").replace("'", "").trim()
-                if (try stmt.find("=")) is .Ok(eq_idx) {
-                    let rhs = stmt[(eq_idx + 1)..stmt.len()].trim()
-                    let val = rhs.replace("\"", "").replace("'", "").trim()
-                    let _ = dom.set_text_by_id(clean_id, val)
-                }
-            } else if (try stmt.find(".innerHTML")) is .Ok(ih_idx) {
-                let id_part = stmt[24..ih_idx].trim()
-                let clean_id = id_part.replace(")", "").replace("\"", "").replace("'", "").trim()
-                if (try stmt.find("=")) is .Ok(eq_idx) {
-                    let rhs = stmt[(eq_idx + 1)..stmt.len()].trim()
-                    let val = rhs.replace("\"", "").replace("'", "").trim()
-                    let _ = dom.set_text_by_id(clean_id, val)
-                }
-            }
-        } else if !stmt.is_empty() {
-            let sub = eval_simple_js(stmt)
-            let j = 0u64
-            while j < sub.len() {
-                vm.logs.push(sub[j].clone())
-                j += 1
-            }
-        }
-        i += 1
-    }
-    vm.logs
+    let rt = JsRuntime.new_with_dom(dom.clone())
+    let _ = rt.eval_src(script_src)
+    dom = rt.dom
+    rt.logs
 }
 
-test "js dom script updates element text" {
-    let dom = parse_html("<body><p id=\"msg\">Before</p></body>")
-    let _logs = eval_dom_scripts(mut dom, "document.getElementById(\"msg\").innerText = \"Updated by BloodJS\";")
-    let tid = dom.find_by_id("msg")
-    assert tid.is_some()
-    if tid is .Some(id) {
-        let out = ""
-        dom.collect_text(id, mut out)
-        assert out == "Updated by BloodJS"
-    }
-}
-
-test "js vm arithmetic and console log" {
-    let logs = eval_simple_js("let x = 42; console.log(x); console.log(\"blood-js\");")
-    assert logs.len() == 2
-    assert logs[0] == "42.0"
-    assert logs[1] == "blood-js"
+test "js parser: closures, arrays, objects, try/catch, and loops" {
+    let src = "function makeAdder(x) { return (y) => x + y; } let add5 = makeAdder(5); let arr = [1, 2, 3]; let sum = 0; for (let i = 0; i < arr.length; i++) { sum += arr[i]; } try { throw new Error(\"boom\"); } catch (e) { console.log(e.message); } console.log(add5(10)); console.log(sum);"
+    let logs = eval_simple_js(src)
+    assert logs.len() == 3
+    assert logs[0] == "boom"
+    assert logs[1] == "15"
+    assert logs[2] == "6"
 }

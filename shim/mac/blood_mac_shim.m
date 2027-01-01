@@ -4,6 +4,7 @@
 #import <ImageIO/ImageIO.h>
 #include <string.h>
 #include "../blood_shim.h"
+#include "../webdriver_server.h"
 
 typedef struct {
     int32_t kind;
@@ -495,3 +496,7 @@ int32_t blood_http_fetch(
         return 0;
     }
 }
+
+int32_t blood_wd_start(uint16_t port) { return wd_server_start(port); }
+int32_t blood_wd_poll(uint8_t* out_buf, size_t cap, size_t* out_len) { return wd_server_poll(out_buf, cap, out_len); }
+void blood_wd_reply(int32_t status, const uint8_t* json_utf8, size_t len) { wd_server_reply(status, json_utf8, len); }

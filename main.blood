@@ -35,10 +35,13 @@ extern service Shim {
         mut out_final_url: [u8],
         mut out_final_url_len: std.ffi.CSize
     ) -> i32 = "blood_http_fetch"
+    fn wd_start(port: u16) -> i32 = "blood_wd_start"
+    fn wd_poll(mut out_buf: [u8], mut out_len: std.ffi.CSize) -> i32 = "blood_wd_poll"
+    fn wd_reply(status: i32, json_utf8: [u8]) = "blood_wd_reply"
 }
 
 pub fn default_window_title() -> str {
-    "BloodBrowser (0.4.0)"
+    "BloodBrowser (0.5.0)"
 }
 
 fn fetch_bytes_with_final_url(raw_url: str) -> Option<(Vec<u8>, str)> needs { Shim } {
@@ -183,30 +186,153 @@ fn sync_omnibox(win: u64, w: u32, dark: bool) needs { Shim } {
     Shim.omnibox_set_theme(win, dark)
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn json_escape_str(s: str) -> str {
+    let out = s
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    "\"${out}\""
+}
+
+fn init_page_js(html: str, base_url: str) -> JsRuntime needs { Shim } {
+    let dom = parse_html(html.clone())
+    let rt = JsRuntime.new_with_dom(dom)
+    let i = 0u64
+    while i < rt.dom.nodes.len() {
+        if rt.dom.nodes[i].kind == .Element && rt.dom.nodes[i].tag == "script" {
+            if rt.dom.get_attr(i, "src") is .Some(src_attr) {
+                let abs_js = resolve_url(base_url.clone(), src_attr)
+                if fetch_bytes_for_url(abs_js) is .Some(jbytes) {
+                    if (try std.text.from_utf8(jbytes)) is .Ok(js_src) {
+                        let _ = rt.eval_src(js_src)
+                    }
+                }
+            } else {
+                let js_src = ""
+                rt.dom.collect_text(i, mut js_src)
+                if !js_src.trim().is_empty() {
+                    let _ = rt.eval_src(js_src)
+                }
+            }
+        }
+        i += 1
+    }
+    rt
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let headless = false
+    let wd_port = 0u16
+    let ai = 0u64
+    while ai < args.len() {
+        let arg = args[ai].clone()
+        if arg == "--headless" { headless = true }
+        if arg.starts_with("--webdriver-port=") {
+            let ps = arg[17..arg.len()].clone()
+            let p_opt: Option<u64> = try std.num.parse_u64(ps)
+            if p_opt is .Some(pv) {
+                if pv > 0 && pv <= 65535 { wd_port = pv.to_u16() }
+            }
+        }
+        ai += 1
+    }
+
     std.sys.Stdio.write_out("Starting BloodBrowser...\n")?
     let w = 1080u32
     let h = 720u32
     let browser = BrowserState.new()
+    let js_rt = JsRuntime.new_with_dom(parse_html(browser.tabs[0].html_src.clone()))
 
     provide { blood_browser.Shim } {
         let _rc = Shim.init()
-        let win = Shim.window_create(c"BloodBrowser (0.4.0)", w, h)
-        let surf = Shim.surface_create(win, 1)
-        Shim.surface_resize(surf, w, h, 1.0)
-        sync_omnibox(win, w, browser.dark_theme)
-
-        let dl0 = browser.prepare_display_list(w, h)
-        present_display_list(surf, mut browser, dl0, w, h)
+        if wd_port > 0 {
+            let _wdrc = Shim.wd_start(wd_port)
+        }
+        let win = if !headless { Shim.window_create(c"BloodBrowser (0.5.0)", w, h) } else { 0u64 }
+        let surf = if !headless { Shim.surface_create(win, 1) } else { 0u64 }
+        if !headless {
+            Shim.surface_resize(surf, w, h, 1.0)
+            sync_omnibox(win, w, browser.dark_theme)
+            let dl0 = browser.prepare_display_list(w, h)
+            present_display_list(surf, mut browser, dl0, w, h)
+        }
 
         let url_buf = Vec.filled<u8>(2048u64, 0u8)
         let url_len = std.ffi.CSize.from_u64(0u64)
+        let wd_buf = Vec.filled<u8>(32768u64, 0u8)
+        let wd_len = std.ffi.CSize.from_u64(0u64)
         let ev_x = 0.0f32
         let ev_y = 0.0f32
         let ev_w = w
         let ev_h = h
 
         while true {
+            if wd_port > 0 {
+                let wd_cmd = Shim.wd_poll(mut wd_buf.items.slice_mut(0u64, wd_buf.len()), mut wd_len)
+                if wd_cmd == 6 { break }
+                if wd_cmd == 1 {
+                    let wn = wd_len.to_u64()
+                    let ws = wd_buf.slice(0u64, wn)
+                    if (try std.text.from_utf8(ws)) is .Ok(nav_url) {
+                        let (html, css, final_url) = fetch_page_bundle(mut browser, nav_url)
+                        browser.navigate_with_html(final_url.clone(), html.clone(), css)
+                        let dtmp = parse_html(html.clone())
+                        let tt = dtmp.extract_all_tag_text("title").trim()
+                        if !tt.is_empty() { browser.tabs[browser.active_tab].title = tt }
+                        js_rt = init_page_js(html, final_url)
+                        let rep = std.bytes.of_str("{\"value\":null}")
+                        Shim.wd_reply(200, rep.view_of())
+                    } else {
+                        let rep = std.bytes.of_str("{\"value\":null}")
+                        Shim.wd_reply(400, rep.view_of())
+                    }
+                } else if wd_cmd == 2 {
+                    let wn = wd_len.to_u64()
+                    let ws = wd_buf.slice(0u64, wn)
+                    if (try std.text.from_utf8(ws)) is .Ok(script) {
+                        let clean_s = script.trim()
+                        if clean_s == "__wpt_summary__" {
+                            let rep = std.bytes.of_str("{\"value\":{\"total\":${js_rt.wd_tests_total},\"passed\":${js_rt.wd_tests_passed},\"failed\":${js_rt.wd_tests_failed}}}")
+                            Shim.wd_reply(200, rep.view_of())
+                        } else {
+                            if clean_s.starts_with("return ") {
+                                clean_s = clean_s[7..clean_s.len()].clone()
+                            }
+                            let flow = js_rt.eval_src(clean_s)
+                            let val_json = match flow {
+                                .Normal(v) => match v {
+                                    .Num(n) => "${n}",
+                                    .Bool(b) => if b { "true" } else { "false" },
+                                    .Null => "null",
+                                    .Undefined => "null",
+                                    _ => json_escape_str(js_rt.to_str(v)),
+                                }
+                                .Throw(err) => json_escape_str("JS_ERROR: ${js_rt.to_str(err)}"),
+                                _ => "null",
+                            }
+                            let payload = "{\"value\":${val_json}}"
+                            let rep = std.bytes.of_str(payload)
+                            Shim.wd_reply(200, rep.view_of())
+                        }
+                    }
+                } else if wd_cmd == 3 {
+                    let t = browser.tabs[browser.active_tab].title.clone()
+                    let rep = std.bytes.of_str("{\"value\":${json_escape_str(t)}}")
+                    Shim.wd_reply(200, rep.view_of())
+                } else if wd_cmd == 4 {
+                    let u = browser.tabs[browser.active_tab].url.clone()
+                    let rep = std.bytes.of_str("{\"value\":${json_escape_str(u)}}")
+                    Shim.wd_reply(200, rep.view_of())
+                } else if wd_cmd == 5 {
+                    let src = browser.tabs[browser.active_tab].html_src.clone()
+                    let rep = std.bytes.of_str("{\"value\":${json_escape_str(src)}}")
+                    Shim.wd_reply(200, rep.view_of())
+                }
+            }
+            if headless { continue }
             let kind = Shim.poll_event(mut url_buf.items.slice_mut(0u64, url_buf.len()), mut url_len, mut ev_x, mut ev_y, mut ev_w, mut ev_h)
             if kind == 1 { break }
             let dirty = false
@@ -368,5 +494,5 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 
 test "default title" {
-    assert default_window_title() == "BloodBrowser (0.4.0)"
+    assert default_window_title() == "BloodBrowser (0.5.0)"
 }

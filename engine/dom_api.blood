@@ -1,0 +1,573 @@
+namespace blood_browser
+
+fn JsRuntime.make_dom_wrapper(mut rt: JsRuntime, node_id: u64) -> JsVal {
+    let oid = rt.alloc_obj(.Some(node_id))
+    rt.objs[oid].props.insert("appendChild", .NativeFn("Dom.appendChild"))
+    rt.objs[oid].props.insert("removeChild", .NativeFn("Dom.removeChild"))
+    rt.objs[oid].props.insert("insertBefore", .NativeFn("Dom.insertBefore"))
+    rt.objs[oid].props.insert("getAttribute", .NativeFn("Dom.getAttribute"))
+    rt.objs[oid].props.insert("setAttribute", .NativeFn("Dom.setAttribute"))
+    rt.objs[oid].props.insert("removeAttribute", .NativeFn("Dom.removeAttribute"))
+    rt.objs[oid].props.insert("addEventListener", .NativeFn("Dom.addEventListener"))
+    rt.objs[oid].props.insert("dispatchEvent", .NativeFn("Dom.dispatchEvent"))
+    rt.objs[oid].props.insert("querySelector", .NativeFn("Dom.querySelector"))
+    rt.objs[oid].props.insert("querySelectorAll", .NativeFn("Dom.querySelectorAll"))
+    .Obj(oid)
+}
+
+pub fn JsRuntime.install_builtins(mut rt: JsRuntime) {
+    // console
+    let con = rt.alloc_obj(.None)
+    rt.objs[con].props.insert("log", .NativeFn("console.log"))
+    rt.objs[con].props.insert("warn", .NativeFn("console.log"))
+    rt.objs[con].props.insert("error", .NativeFn("console.log"))
+    rt.envs[0].vars.insert("console", .Obj(con))
+
+    // Error / TypeError / DOMException
+    rt.envs[0].vars.insert("Error", .NativeFn("Error"))
+    rt.envs[0].vars.insert("TypeError", .NativeFn("Error"))
+    rt.envs[0].vars.insert("RangeError", .NativeFn("Error"))
+    rt.envs[0].vars.insert("DOMException", .NativeFn("Error"))
+
+    // Object, Array, JSON, Math, Promise, Map, Set, Symbol
+    let obj_ns = rt.alloc_obj(.None)
+    rt.objs[obj_ns].props.insert("keys", .NativeFn("Object.keys"))
+    rt.objs[obj_ns].props.insert("assign", .NativeFn("Object.assign"))
+    rt.objs[obj_ns].props.insert("create", .NativeFn("Object.create"))
+    rt.envs[0].vars.insert("Object", .Obj(obj_ns))
+
+    let arr_ns = rt.alloc_obj(.None)
+    rt.objs[arr_ns].props.insert("isArray", .NativeFn("Array.isArray"))
+    rt.envs[0].vars.insert("Array", .Obj(arr_ns))
+
+    let json_ns = rt.alloc_obj(.None)
+    rt.objs[json_ns].props.insert("stringify", .NativeFn("JSON.stringify"))
+    rt.objs[json_ns].props.insert("parse", .NativeFn("JSON.parse"))
+    rt.envs[0].vars.insert("JSON", .Obj(json_ns))
+
+    let prom_ns = rt.alloc_obj(.None)
+    rt.objs[prom_ns].props.insert("resolve", .NativeFn("Promise.resolve"))
+    rt.objs[prom_ns].props.insert("reject", .NativeFn("Promise.reject"))
+    rt.envs[0].vars.insert("Promise", .Obj(prom_ns))
+
+    rt.envs[0].vars.insert("Map", .NativeFn("Map"))
+    rt.envs[0].vars.insert("Set", .NativeFn("Set"))
+    rt.envs[0].vars.insert("Symbol", .NativeFn("Symbol"))
+    rt.envs[0].vars.insert("setTimeout", .NativeFn("setTimeout"))
+    rt.envs[0].vars.insert("clearTimeout", .NativeFn("noop"))
+    rt.envs[0].vars.insert("encodeURIComponent", .NativeFn("encodeURIComponent"))
+
+    // document
+    let doc = rt.alloc_obj(.Some(0u64))
+    rt.objs[doc].props.insert("getElementById", .NativeFn("doc.getElementById"))
+    rt.objs[doc].props.insert("getElementsByTagName", .NativeFn("doc.getElementsByTagName"))
+    rt.objs[doc].props.insert("querySelector", .NativeFn("doc.querySelector"))
+    rt.objs[doc].props.insert("querySelectorAll", .NativeFn("doc.querySelectorAll"))
+    rt.objs[doc].props.insert("createElement", .NativeFn("doc.createElement"))
+    rt.objs[doc].props.insert("createTextNode", .NativeFn("doc.createTextNode"))
+    rt.objs[doc].props.insert("createDocumentFragment", .NativeFn("doc.createDocumentFragment"))
+    rt.objs[doc].props.insert("createRange", .NativeFn("doc.createRange"))
+    rt.objs[doc].props.insert("addEventListener", .NativeFn("noop"))
+    let body_w = rt.make_dom_wrapper(0u64)
+    let doc_el_w = rt.make_dom_wrapper(0u64)
+    rt.objs[doc].props.insert("body", body_w)
+    rt.objs[doc].props.insert("documentElement", doc_el_w)
+
+    // Populate document.styleSheets from <style> elements
+    let sheets = Vec.new<JsVal>()
+    let si = 0u64
+    while si < rt.dom.nodes.len() {
+        if rt.dom.nodes[si].kind == .Element && rt.dom.nodes[si].tag == "style" {
+            let skip = false
+            if rt.dom.nodes[si].parent is .Some(pid) {
+                if rt.dom.nodes[pid].tag == "noscript" { skip = true }
+            }
+            if !skip {
+                let css_text = ""
+                rt.dom.collect_text(si, mut css_text)
+                let parsed_rules = parse_css(css_text)
+                let rule_vals = Vec.new<JsVal>()
+                let ri = 0u64
+                while ri < parsed_rules.len() {
+                    let roid = rt.alloc_obj(.None)
+                    rt.objs[roid].props.insert("selectorText", .Str(parsed_rules[ri].selector.clone()))
+                    rt.objs[roid].props.insert("cssText", .Str(parsed_rules[ri].selector.clone()))
+                    rule_vals.push(.Obj(roid))
+                    ri += 1
+                }
+                let rules_arr = rt.alloc_arr(move rule_vals)
+                let soid = rt.alloc_obj(.None)
+                rt.objs[soid].props.insert("cssRules", .Arr(rules_arr))
+                rt.objs[soid].props.insert("rules", .Arr(rules_arr))
+                sheets.push(.Obj(soid))
+            }
+        }
+        si += 1
+    }
+    let sheets_arr = rt.alloc_arr(move sheets)
+    rt.objs[doc].props.insert("styleSheets", .Arr(sheets_arr))
+    rt.envs[0].vars.insert("document", .Obj(doc))
+
+    // Web APIs: URL, URLSearchParams, localStorage, indexedDB, serviceWorker, RTCPeerConnection, WebGPU
+    rt.envs[0].vars.insert("URL", .NativeFn("URL"))
+    rt.envs[0].vars.insert("URLSearchParams", .NativeFn("URLSearchParams"))
+    rt.envs[0].vars.insert("MutationObserver", .NativeFn("MutationObserver"))
+    rt.envs[0].vars.insert("RTCPeerConnection", .NativeFn("RTCPeerConnection"))
+    rt.envs[0].vars.insert("CustomEvent", .NativeFn("Event"))
+    rt.envs[0].vars.insert("Event", .NativeFn("Event"))
+    rt.envs[0].vars.insert("getComputedStyle", .NativeFn("window.getComputedStyle"))
+
+    let ls = rt.alloc_obj(.None)
+    rt.objs[ls].props.insert("getItem", .NativeFn("ls.getItem"))
+    rt.objs[ls].props.insert("setItem", .NativeFn("ls.setItem"))
+    rt.objs[ls].props.insert("removeItem", .NativeFn("ls.removeItem"))
+    rt.envs[0].vars.insert("localStorage", .Obj(ls))
+    rt.envs[0].vars.insert("sessionStorage", .Obj(ls))
+
+    let idb = rt.alloc_obj(.None)
+    rt.objs[idb].props.insert("open", .NativeFn("idb.open"))
+    rt.envs[0].vars.insert("indexedDB", .Obj(idb))
+
+    let sw = rt.alloc_obj(.None)
+    sw = sw
+    rt.objs[sw].props.insert("register", .NativeFn("sw.register"))
+    let gpu = rt.alloc_obj(.None)
+    rt.objs[gpu].props.insert("requestAdapter", .NativeFn("gpu.requestAdapter"))
+    let nav = rt.alloc_obj(.None)
+    rt.objs[nav].props.insert("serviceWorker", .Obj(sw))
+    rt.objs[nav].props.insert("gpu", .Obj(gpu))
+    rt.objs[nav].props.insert("userAgent", .Str("Mozilla/5.0 BloodBrowser/0.5"))
+    rt.envs[0].vars.insert("navigator", .Obj(nav))
+
+    // WPT testharness built-ins
+    rt.envs[0].vars.insert("test", .NativeFn("wpt.test"))
+    rt.envs[0].vars.insert("async_test", .NativeFn("wpt.async_test"))
+    rt.envs[0].vars.insert("promise_test", .NativeFn("wpt.promise_test"))
+    rt.envs[0].vars.insert("assert_equals", .NativeFn("wpt.assert_equals"))
+    rt.envs[0].vars.insert("assert_not_equals", .NativeFn("wpt.assert_not_equals"))
+    rt.envs[0].vars.insert("assert_true", .NativeFn("wpt.assert_true"))
+    rt.envs[0].vars.insert("assert_false", .NativeFn("wpt.assert_false"))
+    rt.envs[0].vars.insert("assert_throws_dom", .NativeFn("wpt.assert_throws"))
+    rt.envs[0].vars.insert("assert_throws_js", .NativeFn("wpt.assert_throws"))
+
+    // window / self / globalThis
+    let win = rt.alloc_obj(.None)
+    rt.objs[win].props.insert("document", .Obj(doc))
+    rt.objs[win].props.insert("navigator", .Obj(nav))
+    rt.objs[win].props.insert("getComputedStyle", .NativeFn("window.getComputedStyle"))
+    rt.envs[0].vars.insert("window", .Obj(win))
+    rt.envs[0].vars.insert("self", .Obj(win))
+    rt.envs[0].vars.insert("globalThis", .Obj(win))
+}
+
+fn find_first_by_selector(dom: DomArena, sel: str) -> Option<u64> {
+    let s = sel.trim()
+    if s.starts_with("#") { return dom.find_by_id(s[1..s.len()].clone()) }
+    let i = 0u64
+    while i < dom.nodes.len() {
+        if dom.nodes[i].kind == .Element {
+            if s.starts_with(".") {
+                let want = s[1..s.len()].clone()
+                if dom.get_attr(i, "class") is .Some(cls) {
+                    if cls.contains(want) { return .Some(i) }
+                }
+            } else if dom.nodes[i].tag == std.text.ascii_lower_str(s) {
+                return .Some(i)
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn JsRuntime.call_native(mut rt: JsRuntime, name: str, this_val: JsVal, args: Vec<JsVal>) -> JsFlow {
+    if name == "noop" { return .Normal(.Undefined) }
+    if name == "console.log" {
+        let line = ""
+        let i = 0u64
+        while i < args.len() {
+            if i > 0 { line.push(" ") }
+            line.push(rt.to_str(args[i].clone()))
+            i += 1
+        }
+        rt.logs.push(line)
+        return .Normal(.Undefined)
+    }
+    if name == "new Error" || name == "Error" {
+        let oid = rt.alloc_obj(.None)
+        let msg = if args.len() > 0 { rt.to_str(args[0].clone()) } else { "" }
+        rt.objs[oid].props.insert("message", .Str(msg))
+        rt.objs[oid].props.insert("name", .Str("Error"))
+        return .Normal(.Obj(oid))
+    }
+    if name == "Symbol" {
+        let id = rt.next_sym
+        rt.next_sym += 1
+        return .Normal(.Symbol(id))
+    }
+    if name == "setTimeout" {
+        if args.len() > 0 {
+            let _ = rt.call_fn_val(args[0].clone(), .Undefined, Vec.new<JsVal>())
+        }
+        return .Normal(.Num(1.0))
+    }
+    if name == "encodeURIComponent" {
+        let s = if args.len() > 0 { rt.to_str(args[0].clone()) } else { "" }
+        return .Normal(.Str(url_encode_query(s)))
+    }
+    if name == "Object.keys" {
+        let items = Vec.new<JsVal>()
+        if args.len() > 0 && args[0] is .Obj(oid) {
+            let kv = rt.objs[oid].props.keys_view()
+            let i = 0u64
+            while i < kv.len() {
+                items.push(.Str(kv[i].clone()))
+                i += 1
+            }
+        }
+        return .Normal(.Arr(rt.alloc_arr(move items)))
+    }
+    if name == "Object.assign" {
+        if args.len() >= 2 && args[0] is .Obj(dst) {
+            let k = 1u64
+            while k < args.len() {
+                if args[k] is .Obj(src) {
+                    let kv = rt.objs[src].props.keys_view().to_vec()
+                    let i = 0u64
+                    while i < kv.len() {
+                        let key = kv[i].clone()
+                        if rt.objs[src].props.get_cloned(key.clone()) is .Some(v) {
+                            rt.objs[dst].props.insert(key, v)
+                        }
+                        i += 1
+                    }
+                }
+                k += 1
+            }
+            return .Normal(.Obj(dst))
+        }
+        return .Normal(.Undefined)
+    }
+    if name == "Object.create" {
+        return .Normal(.Obj(rt.alloc_obj(.None)))
+    }
+    if name == "Array.isArray" {
+        let is_a = args.len() > 0 && (args[0] is .Arr(_))
+        return .Normal(.Bool(is_a))
+    }
+    if name == "Array.push" {
+        if this_val is .Arr(aid) {
+            let i = 0u64
+            while i < args.len() { rt.arrs[aid].items.push(args[i].clone()); i += 1 }
+            return .Normal(.Num(rt.arrs[aid].items.len().to_f64()))
+        }
+        return .Normal(.Num(0.0))
+    }
+    if name == "Array.pop" {
+        if this_val is .Arr(aid) {
+            return .Normal((try rt.arrs[aid].items.pop()).ok() ?? .Undefined)
+        }
+        return .Normal(.Undefined)
+    }
+    if name == "Array.join" {
+        let sep = if args.len() > 0 { rt.to_str(args[0].clone()) } else { "," }
+        if this_val is .Arr(aid) {
+            let out = ""
+            let i = 0u64
+            while i < rt.arrs[aid].items.len() {
+                if i > 0 { out.push(sep.clone()) }
+                out.push(rt.to_str(rt.arrs[aid].items[i].clone()))
+                i += 1
+            }
+            return .Normal(.Str(out))
+        }
+        return .Normal(.Str(""))
+    }
+    if name == "Array.forEach" {
+        if this_val is .Arr(aid) && args.len() > 0 {
+            let n = rt.arrs[aid].items.len()
+            let i = 0u64
+            while i < n {
+                let cargs = Vec.new<JsVal>()
+                cargs.push(rt.arrs[aid].items[i].clone())
+                cargs.push(.Num(i.to_f64()))
+                let _ = rt.call_fn_val(args[0].clone(), .Undefined, cargs)
+                i += 1
+            }
+        }
+        return .Normal(.Undefined)
+    }
+    if name == "Array.map" {
+        let out = Vec.new<JsVal>()
+        if this_val is .Arr(aid) && args.len() > 0 {
+            let n = rt.arrs[aid].items.len()
+            let i = 0u64
+            while i < n {
+                let cargs = Vec.new<JsVal>()
+                cargs.push(rt.arrs[aid].items[i].clone())
+                cargs.push(.Num(i.to_f64()))
+                match rt.call_fn_val(args[0].clone(), .Undefined, cargs) {
+                    .Normal(v) => { out.push(v) }
+                    _ => { out.push(.Undefined) }
+                }
+                i += 1
+            }
+        }
+        return .Normal(.Arr(rt.alloc_arr(move out)))
+    }
+    if name == "Str.trim" && this_val is .Str(s) { return .Normal(.Str(s.trim())) }
+    if name == "Str.lower" && this_val is .Str(s) { return .Normal(.Str(std.text.ascii_lower_str(s))) }
+    if name == "Str.includes" && this_val is .Str(s) {
+        let sub = if args.len() > 0 { rt.to_str(args[0].clone()) } else { "" }
+        return .Normal(.Bool(s.contains(sub)))
+    }
+    if name == "Str.split" && this_val is .Str(s) {
+        let sep = if args.len() > 0 { rt.to_str(args[0].clone()) } else { "" }
+        let parts = s.split(sep)
+        let out = Vec.new<JsVal>()
+        let i = 0u64
+        while i < parts.len() { out.push(.Str(parts[i].clone())); i += 1 }
+        return .Normal(.Arr(rt.alloc_arr(move out)))
+    }
+    if name == "JSON.stringify" {
+        let v = if args.len() > 0 { args[0].clone() } else { JsVal.Undefined }
+        return .Normal(.Str(rt.to_str(v)))
+    }
+    if name == "Promise.resolve" {
+        let p = rt.alloc_obj(.None)
+        let val = if args.len() > 0 { args[0].clone() } else { JsVal.Undefined }
+        rt.objs[p].props.insert("__val", val)
+        rt.objs[p].props.insert("then", .NativeFn("Promise.then"))
+        rt.objs[p].props.insert("catch", .NativeFn("noop"))
+        return .Normal(.Obj(p))
+    }
+    if name == "Promise.then" {
+        if this_val is .Obj(pid) && args.len() > 0 {
+            let v = rt.objs[pid].props.get_cloned("__val") ?? .Undefined
+            let cargs = Vec.new<JsVal>()
+            cargs.push(v)
+            let _ = rt.call_fn_val(args[0].clone(), .Undefined, cargs)
+        }
+        return .Normal(this_val.clone())
+    }
+
+    // DOM APIs
+    if name == "doc.getElementById" {
+        let id = if args.len() > 0 { rt.to_str(args[0].clone()) } else { "" }
+        if rt.dom.find_by_id(id) is .Some(nid) { return .Normal(rt.make_dom_wrapper(nid)) }
+        return .Normal(.Null)
+    }
+    if name == "doc.querySelector" || name == "Dom.querySelector" {
+        let sel = if args.len() > 0 { rt.to_str(args[0].clone()) } else { "" }
+        if find_first_by_selector(rt.dom, sel) is .Some(nid) { return .Normal(rt.make_dom_wrapper(nid)) }
+        return .Normal(.Null)
+    }
+    if name == "doc.getElementsByTagName" || name == "doc.querySelectorAll" || name == "Dom.querySelectorAll" {
+        let sel = if args.len() > 0 { std.text.ascii_lower_str(rt.to_str(args[0].clone())) } else { "" }
+        let out = Vec.new<JsVal>()
+        let i = 0u64
+        while i < rt.dom.nodes.len() {
+            if rt.dom.nodes[i].kind == .Element && (sel == "*" || rt.dom.nodes[i].tag == sel) {
+                out.push(rt.make_dom_wrapper(i))
+            }
+            i += 1
+        }
+        return .Normal(.Arr(rt.alloc_arr(move out)))
+    }
+    if name == "doc.createElement" {
+        let tag = if args.len() > 0 { rt.to_str(args[0].clone()) } else { "div" }
+        let nid = rt.dom.nodes.len()
+        rt.dom.nodes.push(DomNode {
+            id: nid, kind: .Element, tag: std.text.ascii_lower_str(tag),
+            text: "", attrs: Vec.new<Attr>(), parent: .None, children: Vec.new<u64>(),
+        })
+        return .Normal(rt.make_dom_wrapper(nid))
+    }
+    if name == "doc.createTextNode" {
+        let txt = if args.len() > 0 { rt.to_str(args[0].clone()) } else { "" }
+        let nid = rt.dom.nodes.len()
+        rt.dom.nodes.push(DomNode {
+            id: nid, kind: .Text, tag: "#text",
+            text: txt, attrs: Vec.new<Attr>(), parent: .None, children: Vec.new<u64>(),
+        })
+        return .Normal(rt.make_dom_wrapper(nid))
+    }
+    if name == "doc.createDocumentFragment" {
+        let nid = rt.dom.nodes.len()
+        rt.dom.nodes.push(DomNode {
+            id: nid, kind: .Document, tag: "#fragment",
+            text: "", attrs: Vec.new<Attr>(), parent: .None, children: Vec.new<u64>(),
+        })
+        return .Normal(rt.make_dom_wrapper(nid))
+    }
+    if name == "Dom.appendChild" {
+        if this_val is .Obj(poid) && args.len() > 0 && args[0] is .Obj(coid) {
+            if rt.objs[poid].dom_node is .Some(pid) {
+                if rt.objs[coid].dom_node is .Some(cid) {
+                    rt.dom.nodes[pid].children.push(cid)
+                    rt.dom.nodes[cid].parent = .Some(pid)
+                }
+            }
+            return .Normal(args[0].clone())
+        }
+        return .Normal(.Undefined)
+    }
+    if name == "Dom.setAttribute" {
+        if this_val is .Obj(oid) && args.len() >= 2 {
+            if rt.objs[oid].dom_node is .Some(nid) {
+                let k = std.text.ascii_lower_str(rt.to_str(args[0].clone()))
+                let v = rt.to_str(args[1].clone())
+                rt.dom.nodes[nid].attrs.push(Attr { name: k, value: v })
+            }
+        }
+        return .Normal(.Undefined)
+    }
+    if name == "Dom.getAttribute" {
+        if this_val is .Obj(oid) && args.len() >= 1 {
+            if rt.objs[oid].dom_node is .Some(nid) {
+                let k = rt.to_str(args[0].clone())
+                if rt.dom.get_attr(nid, k) is .Some(v) { return .Normal(.Str(v)) }
+            }
+        }
+        return .Normal(.Null)
+    }
+    if name == "window.getComputedStyle" {
+        let st_obj = rt.alloc_obj(.None)
+        let st = default_style_for_tag("div")
+        if args.len() > 0 && args[0] is .Obj(oid) {
+            if rt.objs[oid].dom_node is .Some(nid) {
+                st = default_style_for_tag(rt.dom.nodes[nid].tag.clone())
+            }
+        }
+        let disp = match st.display {
+            .None => "none", .Inline => "inline", .Flex => "flex", _ => "block"
+        }
+        rt.objs[st_obj].props.insert("display", .Str(disp))
+        rt.objs[st_obj].props.insert("fontSize", .Str("${st.font_size}px"))
+        return .Normal(.Obj(st_obj))
+    }
+    if name == "doc.createRange" {
+        let r = rt.alloc_obj(.None)
+        rt.objs[r].props.insert("setStart", .NativeFn("noop"))
+        rt.objs[r].props.insert("setEnd", .NativeFn("noop"))
+        rt.objs[r].props.insert("collapse", .NativeFn("noop"))
+        rt.objs[r].props.insert("collapsed", .Bool(true))
+        return .Normal(.Obj(r))
+    }
+    if name == "new MutationObserver" {
+        let m = rt.alloc_obj(.None)
+        rt.objs[m].props.insert("observe", .NativeFn("noop"))
+        rt.objs[m].props.insert("disconnect", .NativeFn("noop"))
+        return .Normal(.Obj(m))
+    }
+
+    // URL, localStorage, indexedDB, serviceWorker, WebRTC, WebGPU
+    if name == "new URL" {
+        let raw = if args.len() > 0 { rt.to_str(args[0].clone()) } else { "about:blank" }
+        let res = if args.len() > 1 { resolve_url(rt.to_str(args[1].clone()), raw) } else { raw }
+        let pu = parse_url(res.clone())
+        let uo = rt.alloc_obj(.None)
+        rt.objs[uo].props.insert("href", .Str(res))
+        rt.objs[uo].props.insert("protocol", .Str("${pu.scheme}:"))
+        rt.objs[uo].props.insert("hostname", .Str(pu.host.clone()))
+        rt.objs[uo].props.insert("pathname", .Str(pu.path.clone()))
+        rt.objs[uo].props.insert("search", .Str(if pu.query.is_empty() { "" } else { "?${pu.query}" }))
+        return .Normal(.Obj(uo))
+    }
+    if name == "ls.getItem" {
+        let k = if args.len() > 0 { rt.to_str(args[0].clone()) } else { "" }
+        if this_val is .Obj(oid) {
+            if rt.objs[oid].props.get_cloned("__k_${k}") is .Some(v) { return .Normal(v) }
+        }
+        return .Normal(.Null)
+    }
+    if name == "ls.setItem" {
+        if this_val is .Obj(oid) && args.len() >= 2 {
+            let k = rt.to_str(args[0].clone())
+            rt.objs[oid].props.insert("__k_${k}", args[1].clone())
+        }
+        return .Normal(.Undefined)
+    }
+    if name == "idb.open" {
+        let req = rt.alloc_obj(.None)
+        return .Normal(.Obj(req))
+    }
+    if name == "sw.register" || name == "gpu.requestAdapter" {
+        let p = rt.alloc_obj(.None)
+        rt.objs[p].props.insert("__val", .Undefined)
+        rt.objs[p].props.insert("then", .NativeFn("Promise.then"))
+        rt.objs[p].props.insert("catch", .NativeFn("noop"))
+        return .Normal(.Obj(p))
+    }
+    if name == "new RTCPeerConnection" {
+        let pc = rt.alloc_obj(.None)
+        rt.objs[pc].props.insert("close", .NativeFn("noop"))
+        rt.objs[pc].props.insert("createOffer", .NativeFn("sw.register"))
+        return .Normal(.Obj(pc))
+    }
+
+    // WPT testharness hooks
+    if name == "wpt.test" || name == "wpt.promise_test" {
+        rt.wd_tests_total += 1
+        let tname = if args.len() > 1 { rt.to_str(args[1].clone()) } else { "test #${rt.wd_tests_total}" }
+        if args.len() > 0 {
+            match rt.call_fn_val(args[0].clone(), .Undefined, Vec.new<JsVal>()) {
+                .Throw(err) => {
+                    rt.wd_tests_failed += 1
+                    rt.wd_report.push("FAIL: ${tname} -> ${rt.to_str(err)}")
+                }
+                _ => {
+                    rt.wd_tests_passed += 1
+                    rt.wd_report.push("PASS: ${tname}")
+                }
+            }
+        }
+        return .Normal(.Undefined)
+    }
+    if name == "wpt.assert_equals" && args.len() >= 2 {
+        if !js_val_eq(args[0].clone(), args[1].clone()) {
+            let err = rt.alloc_obj(.None)
+            rt.objs[err].props.insert("message", .Str("assert_equals failed: ${rt.to_str(args[0].clone())} != ${rt.to_str(args[1].clone())}"))
+            return .Throw(.Obj(err))
+        }
+        return .Normal(.Undefined)
+    }
+    if name == "wpt.assert_true" && args.len() >= 1 {
+        if !rt.is_truthy(args[0].clone()) {
+            let err = rt.alloc_obj(.None)
+            rt.objs[err].props.insert("message", .Str("assert_true failed"))
+            return .Throw(.Obj(err))
+        }
+        return .Normal(.Undefined)
+    }
+    if name == "wpt.assert_false" && args.len() >= 1 {
+        if rt.is_truthy(args[0].clone()) {
+            let err = rt.alloc_obj(.None)
+            rt.objs[err].props.insert("message", .Str("assert_false failed"))
+            return .Throw(.Obj(err))
+        }
+        return .Normal(.Undefined)
+    }
+    if name == "wpt.assert_throws" && args.len() >= 2 {
+        match rt.call_fn_val(args[1].clone(), .Undefined, Vec.new<JsVal>()) {
+            .Throw(_) => { return .Normal(.Undefined) }
+            _ => {
+                let err = rt.alloc_obj(.None)
+                rt.objs[err].props.insert("message", .Str("assert_throws did not throw"))
+                return .Throw(.Obj(err))
+            }
+        }
+    }
+
+    .Normal(.Undefined)
+}
+
+test "dom_api and wpt testharness execution" {
+    let dom = parse_html("<head><style>@charset \"utf-8\"; @charset \"utf-8\"; foo { color: blue; } @charset \"utf-8\";</style></head><body><div id=\"root\"></div></body>")
+    let rt = JsRuntime.new_with_dom(dom)
+    let script = "test(() => { let el = document.createElement('p'); el.textContent = 'Hi'; document.getElementById('root').appendChild(el); assert_equals(document.querySelector('p').textContent, 'Hi'); assert_equals(new URL('/a', 'https://example.com').href, 'https://example.com/a'); assert_equals(document.styleSheets[0].cssRules.length, 1); }, 'DOM + URL + CSSOM WPT');"
+    let _ = rt.eval_src(script)
+    assert rt.wd_tests_total == 1
+    assert rt.wd_tests_passed == 1
+    assert rt.wd_tests_failed == 0
+}

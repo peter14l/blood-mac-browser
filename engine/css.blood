@@ -222,7 +222,20 @@ pub fn parse_css(css_text: str) -> Vec<CssRule> {
             continue
         }
         let sel_start = i
-        while i < n && css_text.byte(i) != 123 { i += 1 }
+        let at_stmt = false
+        while i < n && css_text.byte(i) != 123 {
+            if css_text.byte(i) == 59 && css_text.is_char_boundary(sel_start) && css_text.is_char_boundary(i) {
+                if css_text[sel_start..i].trim().starts_with("@") {
+                    at_stmt = true
+                    break
+                }
+            }
+            i += 1
+        }
+        if at_stmt {
+            if i < n { i += 1 }
+            continue
+        }
         if i >= n { break }
         if !css_text.is_char_boundary(sel_start) || !css_text.is_char_boundary(i) { break }
         let selector = css_text[sel_start..i].trim()

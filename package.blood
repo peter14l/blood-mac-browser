@@ -25,7 +25,10 @@ Package {
             "blood_canvas_draw_image",
             "blood_canvas_end",
             "blood_poll_event",
-            "blood_http_fetch"
+            "blood_http_fetch",
+            "blood_wd_start",
+            "blood_wd_poll",
+            "blood_wd_reply"
         ]
         macos: Link {
             c_sources: ["shim/mac/blood_mac_shim.m"]
@@ -36,7 +39,7 @@ Package {
         windows: Link {
             c_sources: ["shim/win/blood_win_shim.c"]
             include_dirs: ["shim"]
-            libs: ["user32", "gdi32", "winhttp", "ole32", "windowscodecs"]
+            libs: ["user32", "gdi32", "winhttp", "ole32", "windowscodecs", "ws2_32"]
         }
     }
 }

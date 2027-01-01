@@ -52,6 +52,11 @@ int32_t blood_http_fetch(
     uint8_t* out_final_url, size_t final_url_cap, size_t* out_final_url_len
 );
 
+// W3C WebDriver HTTP server
+int32_t blood_wd_start(uint16_t port);
+int32_t blood_wd_poll(uint8_t* out_buf, size_t cap, size_t* out_len);
+void blood_wd_reply(int32_t status, const uint8_t* json_utf8, size_t len);
+
 #ifdef __cplusplus
 }
 #endif
