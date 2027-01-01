@@ -18,12 +18,10 @@ jobs:
         run: |
           mkdir -p "$HOME/.blood"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-macos-arm64.tar.gz" -o /tmp/blood.tar.gz
-          tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood" --strip-components=1 || tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood"
-          if [ -d "$HOME/.blood/bin" ]; then
-            echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          else
-            find "$HOME/.blood" -name blood -type f -exec dirname {} \; | head -n1 >> "$GITHUB_PATH"
-          fi
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood"
+          BLOOD_BIN=$(dirname "$(find "$HOME/.blood" -name blood -type f | head -n1)")
+          echo "Found blood at: $BLOOD_BIN"
+          echo "$BLOOD_BIN" >> "$GITHUB_PATH"
 
       - name: Check & Test (Blood)
         run: |
