@@ -426,6 +426,8 @@ int32_t blood_http_fetch(const uint8_t* url_utf8, size_t url_len, uint8_t* out_b
     HINTERNET hSess = WinHttpOpen(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) BloodBrowser/0.2",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSess) return -1;
+    DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(hSess, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
     HINTERNET hConn = WinHttpConnect(hSess, host, uc.nPort, 0);
     if (!hConn) { WinHttpCloseHandle(hSess); return -1; }
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
