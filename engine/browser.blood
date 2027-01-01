@@ -296,7 +296,8 @@ pub fn BrowserState.handle_key_special(mut b: BrowserState, code: u32) -> Option
         if b.tabs[idx].focused_node is .Some(nid) {
             let cur = b.tabs[idx].input_values.get_cloned(nid) ?? ""
             if cur.len() > 0 {
-                b.tabs[idx].input_values.insert(nid, cur[0..(cur.len() - 1)].clone())
+                let cut = cur.floor_char_boundary(cur.len() - 1)
+                b.tabs[idx].input_values.insert(nid, cur[0..cut].clone())
             }
         }
         return .None

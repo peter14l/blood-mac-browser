@@ -48,7 +48,8 @@ int32_t blood_poll_event(
 
 int32_t blood_http_fetch(
     const uint8_t* url_utf8, size_t url_len,
-    uint8_t* out_buf, size_t out_cap, size_t* out_len
+    uint8_t* out_buf, size_t out_cap, size_t* out_len,
+    uint8_t* out_final_url, size_t final_url_cap, size_t* out_final_url_len
 );
 
 #ifdef __cplusplus

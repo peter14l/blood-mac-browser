@@ -449,19 +449,25 @@ int32_t blood_poll_event(
     }
 }
 
-int32_t blood_http_fetch(const uint8_t* url_utf8, size_t url_len, uint8_t* out_buf, size_t out_cap, size_t* out_len) {
+int32_t blood_http_fetch(
+    const uint8_t* url_utf8, size_t url_len,
+    uint8_t* out_buf, size_t out_cap, size_t* out_len,
+    uint8_t* out_final_url, size_t final_url_cap, size_t* out_final_url_len
+) {
     if (!url_utf8 || url_len == 0 || !out_buf || !out_len) return -1;
     *out_len = 0;
+    if (out_final_url_len) *out_final_url_len = 0;
     @autoreleasepool {
         NSString* urlStr = [[NSString alloc] initWithBytes:url_utf8 length:url_len encoding:NSUTF8StringEncoding];
         NSURL* url = urlStr ? [NSURL URLWithString:urlStr] : nil;
         if (!url) return -1;
         __block NSData* resultData = nil;
+        __block NSURLResponse* resultResp = nil;
         __block NSError* resultErr = nil;
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
         NSURLSessionDataTask* task = [[NSURLSession sharedSession] dataTaskWithURL:url
             completionHandler:^(NSData* data, NSURLResponse* response, NSError* error) {
-                (void)response;
+                resultResp = response;
                 resultData = data;
                 resultErr = error;
                 dispatch_semaphore_signal(sem);
@@ -469,6 +475,19 @@ int32_t blood_http_fetch(const uint8_t* url_utf8, size_t url_len, uint8_t* out_b
         [task resume];
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
         if (resultErr || !resultData) return -1;
+        if ([resultResp isKindOfClass:[NSHTTPURLResponse class]]) {
+            NSInteger code = [(NSHTTPURLResponse*)resultResp statusCode];
+            if (code >= 400) return -1;
+        }
+        if (out_final_url && out_final_url_len && final_url_cap > 0 && resultResp.URL.absoluteString) {
+            const char* fu = [resultResp.URL.absoluteString UTF8String];
+            if (fu) {
+                size_t fl = strlen(fu);
+                if (fl > final_url_cap) fl = final_url_cap;
+                memcpy(out_final_url, fu, fl);
+                *out_final_url_len = fl;
+            }
+        }
         size_t copy_len = (size_t)[resultData length];
         if (copy_len > out_cap) copy_len = out_cap;
         memcpy(out_buf, [resultData bytes], copy_len);

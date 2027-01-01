@@ -205,12 +205,12 @@ pub fn decode_html_entities(raw: str) -> str {
     let i = 0u64
     let n = pre.len()
     while i < n {
-        if i + 2 < n && pre[i..(i + 2)] == "&#" {
+        if i + 1 < n && pre.byte(i) == 38 && pre.byte(i + 1) == 35 {
             let semi = i + 2
             while semi < n && semi < i + 12 && pre.byte(semi) != 59 {
                 semi += 1
             }
-            if semi < n && pre.byte(semi) == 59 {
+            if semi < n && pre.byte(semi) == 59 && pre.is_char_boundary(i + 2) && pre.is_char_boundary(semi) {
                 let body = pre[(i + 2)..semi].clone()
                 let cp = 0u32
                 let ok = false
@@ -302,10 +302,10 @@ pub fn parse_html(input: str) -> DomArena {
     let n = input.len()
     while i < n {
         if input.byte(i) == 60 {
-            // '<'
-            if i + 3 < n && input[i..(i + 4)] == "<!--" {
+            // '<!--'
+            if i + 3 < n && input.byte(i + 1) == 33 && input.byte(i + 2) == 45 && input.byte(i + 3) == 45 {
                 let end = i + 4
-                while end + 2 < n && input[end..(end + 3)] != "-->" {
+                while end + 2 < n && !(input.byte(end) == 45 && input.byte(end + 1) == 45 && input.byte(end + 2) == 62) {
                     end += 1
                 }
                 i = if end + 3 <= n { end + 3 } else { n }
@@ -314,6 +314,10 @@ pub fn parse_html(input: str) -> DomArena {
             let close_gt = i + 1
             while close_gt < n && input.byte(close_gt) != 62 {
                 close_gt += 1
+            }
+            if !input.is_char_boundary(i + 1) || !input.is_char_boundary(close_gt) {
+                i = if close_gt < n { close_gt + 1 } else { n }
+                continue
             }
             let inside = input[(i + 1)..close_gt].trim()
             i = if close_gt < n { close_gt + 1 } else { n }
@@ -360,13 +364,15 @@ pub fn parse_html(input: str) -> DomArena {
                     let raw_start = i
                     let scan = i
                     while scan + close_pat.len() <= n {
-                        let seg = std.text.ascii_lower_str(input[scan..(scan + close_pat.len())].clone())
-                        if seg == close_pat {
-                            break
+                        if input.byte(scan) == 60 && input.byte(scan + 1) == 47 && input.is_char_boundary(scan) && input.is_char_boundary(scan + close_pat.len()) {
+                            let seg = std.text.ascii_lower_str(input[scan..(scan + close_pat.len())].clone())
+                            if seg == close_pat {
+                                break
+                            }
                         }
                         scan += 1
                     }
-                    if scan > raw_start {
+                    if scan > raw_start && input.is_char_boundary(raw_start) && input.is_char_boundary(scan) {
                         let _ = arena.add_text(elem_id, input[raw_start..scan].clone())
                     }
                     while scan < n && input.byte(scan) != 62 {

@@ -474,9 +474,14 @@ int32_t blood_poll_event(
     return kind;
 }
 
-int32_t blood_http_fetch(const uint8_t* url_utf8, size_t url_len, uint8_t* out_buf, size_t out_cap, size_t* out_len) {
+int32_t blood_http_fetch(
+    const uint8_t* url_utf8, size_t url_len,
+    uint8_t* out_buf, size_t out_cap, size_t* out_len,
+    uint8_t* out_final_url, size_t final_url_cap, size_t* out_final_url_len
+) {
     if (!url_utf8 || url_len == 0 || !out_buf || !out_len) return -1;
     *out_len = 0;
+    if (out_final_url_len) *out_final_url_len = 0;
     wchar_t wurl[2048];
     int wn = MultiByteToWideChar(CP_UTF8, 0, (const char*)url_utf8, (int)url_len, wurl, 2047);
     wurl[wn > 0 ? wn : 0] = L'\0';
@@ -506,6 +511,24 @@ int32_t blood_http_fetch(const uint8_t* url_utf8, size_t url_len, uint8_t* out_b
     if (!ok) {
         WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess);
         return -1;
+    }
+
+    DWORD status = 0;
+    DWORD status_sz = sizeof(status);
+    if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX)) {
+        if (status >= 400) {
+            WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess);
+            return -1;
+        }
+    }
+
+    if (out_final_url && out_final_url_len && final_url_cap > 0) {
+        wchar_t final_w[2048] = {0};
+        DWORD final_sz = sizeof(final_w);
+        if (WinHttpQueryOption(hReq, WINHTTP_OPTION_URL, final_w, &final_sz)) {
+            int utf8_n = WideCharToMultiByte(CP_UTF8, 0, final_w, -1, (char*)out_final_url, (int)final_url_cap, NULL, NULL);
+            if (utf8_n > 1) *out_final_url_len = (size_t)(utf8_n - 1);
+        }
     }
 
     size_t total = 0;

@@ -31,7 +31,9 @@ extern service Shim {
     fn http_fetch(
         url: [u8],
         mut out_buf: [u8],
-        mut out_len: std.ffi.CSize
+        mut out_len: std.ffi.CSize,
+        mut out_final_url: [u8],
+        mut out_final_url_len: std.ffi.CSize
     ) -> i32 = "blood_http_fetch"
 }
 
@@ -39,13 +41,35 @@ pub fn default_window_title() -> str {
     "BloodBrowser (0.4.0)"
 }
 
-fn fetch_bytes_for_url(raw_url: str) -> Option<Vec<u8>> needs { Shim } {
-    let url_bytes = std.bytes.of_str(raw_url)
+fn fetch_bytes_with_final_url(raw_url: str) -> Option<(Vec<u8>, str)> needs { Shim } {
+    let url_bytes = std.bytes.of_str(raw_url.clone())
     let buf = Vec.filled<u8>(1048576u64, 0u8)
     let got_len = std.ffi.CSize.from_u64(0u64)
-    let rc = Shim.http_fetch(url_bytes.view_of(), mut buf.items.slice_mut(0u64, buf.len()), mut got_len)
+    let f_buf = Vec.filled<u8>(2048u64, 0u8)
+    let f_len = std.ffi.CSize.from_u64(0u64)
+    let rc = Shim.http_fetch(
+        url_bytes.view_of(),
+        mut buf.items.slice_mut(0u64, buf.len()), mut got_len,
+        mut f_buf.items.slice_mut(0u64, f_buf.len()), mut f_len
+    )
     let n = got_len.to_u64()
-    if rc == 0 && n > 0 { return .Some(buf.slice(0u64, n)) }
+    if rc == 0 && n > 0 {
+        let final_url = raw_url.clone()
+        let fn_len = f_len.to_u64()
+        if fn_len > 0 {
+            if (try std.text.from_utf8(f_buf.slice(0u64, fn_len))) is .Ok(fu) {
+                final_url = fu
+            }
+        }
+        return .Some((buf.slice(0u64, n), final_url.clone()))
+    }
+    .None
+}
+
+fn fetch_bytes_for_url(raw_url: str) -> Option<Vec<u8>> needs { Shim } {
+    if fetch_bytes_with_final_url(raw_url) is .Some((bytes, _fu)) {
+        return .Some(bytes)
+    }
     .None
 }
 
@@ -60,18 +84,18 @@ fn extract_query_param(url_str: str, key: str) -> str {
     ""
 }
 
-fn fetch_page_bundle(mut b: BrowserState, raw_url: str) -> (str, str) needs { Shim } {
+fn fetch_page_bundle(mut b: BrowserState, raw_url: str) -> (str, str, str) needs { Shim } {
     if raw_url.starts_with("about:action/") {
         if raw_url == "about:action/theme/dark" { b.dark_theme = true }
         else if raw_url == "about:action/theme/light" { b.dark_theme = false }
         else if raw_url == "about:action/engine/duckduckgo" { b.search_engine = "DuckDuckGo" }
         else if raw_url == "about:action/engine/bing" { b.search_engine = "Bing" }
         else if raw_url == "about:action/clear-history" { b.history.clear() }
-        return (b.render_dynamic_about("settings"), "")
+        return (b.render_dynamic_about("settings"), "", "about:settings")
     }
     let parsed = parse_url(raw_url.clone())
     if parsed.scheme == "about" {
-        return (b.render_dynamic_about(parsed.host.clone()), "")
+        return (b.render_dynamic_about(parsed.host.clone()), "", raw_url.clone())
     }
     let normalized = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
         raw_url.clone()
@@ -84,15 +108,15 @@ fn fetch_page_bundle(mut b: BrowserState, raw_url: str) -> (str, str) needs { Sh
     } else {
         "https://${raw_url}"
     }
-    if fetch_bytes_for_url(normalized.clone()) is .Some(bytes) {
+    if fetch_bytes_with_final_url(normalized.clone()) is .Some((bytes, final_url)) {
         if (try std.text.from_utf8(bytes)) is .Ok(html) {
             if html.contains("/httpservice/retry/enablejs") {
-                let q = extract_query_param(normalized.clone(), "q")
+                let q = extract_query_param(final_url.clone(), "q")
                 if !q.is_empty() {
                     let ddg_url = "https://html.duckduckgo.com/html/?q=${q}"
                     if fetch_bytes_for_url(ddg_url) is .Some(dbytes) {
                         if (try std.text.from_utf8(dbytes)) is .Ok(dhtml) {
-                            return (dhtml, ".result { background-color: #f8fafc; border: 1px; border-radius: 10px; padding: 14px; margin: 10px; } .result__a { font-size: 18px; font-weight: bold; color: #1a0dab; } .result__url { color: #006621; font-size: 13px; text-decoration: none; } .result__snippet { color: #334155; font-size: 14px; text-decoration: none; }")
+                            return (dhtml, ".result { background-color: #f8fafc; border: 1px; border-radius: 10px; padding: 14px; margin: 10px; } .result__a { font-size: 18px; font-weight: bold; color: #1a0dab; } .result__url { color: #006621; font-size: 13px; text-decoration: none; } .result__snippet { color: #334155; font-size: 14px; text-decoration: none; }", final_url)
                         }
                     }
                 }
@@ -102,7 +126,7 @@ fn fetch_page_bundle(mut b: BrowserState, raw_url: str) -> (str, str) needs { Sh
             let extra_css = ""
             let i = 0u64
             while i < css_urls.len() && i < 4 {
-                let abs_css = resolve_url(normalized.clone(), css_urls[i].clone())
+                let abs_css = resolve_url(final_url.clone(), css_urls[i].clone())
                 if fetch_bytes_for_url(abs_css) is .Some(cbytes) {
                     if (try std.text.from_utf8(cbytes)) is .Ok(ctext) {
                         extra_css.push(ctext)
@@ -111,10 +135,10 @@ fn fetch_page_bundle(mut b: BrowserState, raw_url: str) -> (str, str) needs { Sh
                 }
                 i += 1
             }
-            return (html, extra_css)
+            return (html, extra_css, final_url)
         }
     }
-    ("<html><body><h1>Network Error</h1><p>Could not load ${normalized}</p><p><a href=\"about:home\">Return Home</a></p></body></html>", "")
+    ("<html><body><h1>Network Error</h1><p>Could not load ${normalized}</p><p><a href=\"about:home\">Return Home</a></p></body></html>", "", normalized)
 }
 
 fn present_display_list(surf: u64, mut b: BrowserState, dl: DisplayList, w: u32, h: u32) needs { Shim } {
@@ -190,27 +214,27 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                 let n = url_len.to_u64()
                 let u_slice = url_buf.slice(0u64, n)
                 if (try std.text.from_utf8(u_slice)) is .Ok(new_url) {
-                    let (html, css) = fetch_page_bundle(mut browser, new_url.clone())
-                    browser.navigate_with_html(new_url, html, css)
+                    let (html, css, final_url) = fetch_page_bundle(mut browser, new_url)
+                    browser.navigate_with_html(final_url, html, css)
                     dirty = true
                 }
             } else if kind == 3 {
                 if browser.pop_back_url() is .Some(prev_url) {
-                    let (html, css) = fetch_page_bundle(mut browser, prev_url)
+                    let (html, css, _fu) = fetch_page_bundle(mut browser, prev_url)
                     browser.tabs[browser.active_tab].html_src = html
                     browser.tabs[browser.active_tab].extra_css = css
                     dirty = true
                 }
             } else if kind == 4 {
                 if browser.pop_forward_url() is .Some(fwd_url) {
-                    let (html, css) = fetch_page_bundle(mut browser, fwd_url)
+                    let (html, css, _fu) = fetch_page_bundle(mut browser, fwd_url)
                     browser.tabs[browser.active_tab].html_src = html
                     browser.tabs[browser.active_tab].extra_css = css
                     dirty = true
                 }
             } else if kind == 5 {
                 let cur_url = browser.tabs[browser.active_tab].url.clone()
-                let (html, css) = fetch_page_bundle(mut browser, cur_url)
+                let (html, css, _fu) = fetch_page_bundle(mut browser, cur_url)
                 browser.tabs[browser.active_tab].html_src = html
                 browser.tabs[browser.active_tab].extra_css = css
                 dirty = true
@@ -221,9 +245,9 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                 let act = browser.handle_click(ev_x, ev_y)
                 if act.starts_with("nav:") {
                     let target_url = act[4..act.len()].clone()
-                    let (html, css) = fetch_page_bundle(mut browser, target_url.clone())
+                    let (html, css, final_url) = fetch_page_bundle(mut browser, target_url.clone())
                     if !target_url.starts_with("about:action/") {
-                        browser.navigate_with_html(target_url, html, css)
+                        browser.navigate_with_html(final_url, html, css)
                     } else {
                         browser.tabs[browser.active_tab].html_src = html
                         browser.tabs[browser.active_tab].extra_css = css
@@ -231,26 +255,26 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                     dirty = true
                 } else if act == "chrome:back" {
                     if browser.pop_back_url() is .Some(pu) {
-                        let (html, css) = fetch_page_bundle(mut browser, pu)
+                        let (html, css, _fu) = fetch_page_bundle(mut browser, pu)
                         browser.tabs[browser.active_tab].html_src = html
                         browser.tabs[browser.active_tab].extra_css = css
                         dirty = true
                     }
                 } else if act == "chrome:forward" {
                     if browser.pop_forward_url() is .Some(fu) {
-                        let (html, css) = fetch_page_bundle(mut browser, fu)
+                        let (html, css, _fu) = fetch_page_bundle(mut browser, fu)
                         browser.tabs[browser.active_tab].html_src = html
                         browser.tabs[browser.active_tab].extra_css = css
                         dirty = true
                     }
                 } else if act == "chrome:reload" {
                     let cu = browser.tabs[browser.active_tab].url.clone()
-                    let (html, css) = fetch_page_bundle(mut browser, cu)
+                    let (html, css, _fu) = fetch_page_bundle(mut browser, cu)
                     browser.tabs[browser.active_tab].html_src = html
                     browser.tabs[browser.active_tab].extra_css = css
                     dirty = true
                 } else if act == "chrome:home" {
-                    let (html, css) = fetch_page_bundle(mut browser, "about:home")
+                    let (html, css, _fu) = fetch_page_bundle(mut browser, "about:home")
                     browser.navigate_with_html("about:home", html, css)
                     dirty = true
                 } else if act == "chrome:new_tab" {
@@ -260,7 +284,7 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                     browser.toggle_bookmark()
                     dirty = true
                 } else if act == "chrome:settings" {
-                    let (html, css) = fetch_page_bundle(mut browser, "about:settings")
+                    let (html, css, _fu) = fetch_page_bundle(mut browser, "about:settings")
                     browser.navigate_with_html("about:settings", html, css)
                     dirty = true
                 } else if act == "chrome:redraw" {
@@ -279,8 +303,8 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                 if browser.handle_key_char(ev_w) { dirty = true }
             } else if kind == 11 {
                 if browser.handle_key_special(ev_w) is .Some(submit_url) {
-                    let (html, css) = fetch_page_bundle(mut browser, submit_url.clone())
-                    browser.navigate_with_html(submit_url, html, css)
+                    let (html, css, final_url) = fetch_page_bundle(mut browser, submit_url)
+                    browser.navigate_with_html(final_url, html, css)
                 }
                 dirty = true
             } else if kind == 12 {
@@ -289,26 +313,26 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                 let cmd = Shim.show_context_menu(win, ev_x, ev_y, has_link, browser.can_go_back(), browser.can_go_forward())
                 if cmd == 1 {
                     if browser.pop_back_url() is .Some(pu) {
-                        let (html, css) = fetch_page_bundle(mut browser, pu)
+                        let (html, css, _fu) = fetch_page_bundle(mut browser, pu)
                         browser.tabs[browser.active_tab].html_src = html
                         dirty = true
                     }
                 } else if cmd == 2 {
                     if browser.pop_forward_url() is .Some(fu) {
-                        let (html, css) = fetch_page_bundle(mut browser, fu)
+                        let (html, css, _fu) = fetch_page_bundle(mut browser, fu)
                         browser.tabs[browser.active_tab].html_src = html
                         dirty = true
                     }
                 } else if cmd == 3 {
                     let cu = browser.tabs[browser.active_tab].url.clone()
-                    let (html, css) = fetch_page_bundle(mut browser, cu)
+                    let (html, css, _fu) = fetch_page_bundle(mut browser, cu)
                     browser.tabs[browser.active_tab].html_src = html
                     dirty = true
                 } else if cmd == 4 {
                     if link_opt is .Some(lu) {
                         let _tid = browser.new_tab(lu.clone())
-                        let (html, css) = fetch_page_bundle(mut browser, lu.clone())
-                        browser.navigate_with_html(lu, html, css)
+                        let (html, css, final_url) = fetch_page_bundle(mut browser, lu)
+                        browser.navigate_with_html(final_url, html, css)
                         dirty = true
                     }
                 } else if cmd == 5 {
@@ -323,7 +347,7 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                     browser.navigate_with_html("about:source", "<html><head><title>Page Source</title></head><body><h1>Page Source</h1><p>${escaped}</p></body></html>", "")
                     dirty = true
                 } else if cmd == 7 {
-                    let (html, css) = fetch_page_bundle(mut browser, "about:settings")
+                    let (html, css, _fu) = fetch_page_bundle(mut browser, "about:settings")
                     browser.navigate_with_html("about:settings", html, css)
                     dirty = true
                 }

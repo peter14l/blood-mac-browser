@@ -215,15 +215,16 @@ pub fn parse_css(css_text: str) -> Vec<CssRule> {
     let n = css_text.len()
     while i < n {
         // Skip /* comments */
-        if i + 1 < n && css_text[i..(i + 2)] == "/*" {
+        if i + 1 < n && css_text.byte(i) == 47 && css_text.byte(i + 1) == 42 {
             i += 2
-            while i + 1 < n && css_text[i..(i + 2)] != "*/" { i += 1 }
+            while i + 1 < n && !(css_text.byte(i) == 42 && css_text.byte(i + 1) == 47) { i += 1 }
             i = if i + 2 <= n { i + 2 } else { n }
             continue
         }
         let sel_start = i
         while i < n && css_text.byte(i) != 123 { i += 1 }
         if i >= n { break }
+        if !css_text.is_char_boundary(sel_start) || !css_text.is_char_boundary(i) { break }
         let selector = css_text[sel_start..i].trim()
         i += 1
         let depth = 1u32
@@ -233,6 +234,7 @@ pub fn parse_css(css_text: str) -> Vec<CssRule> {
             else if css_text.byte(i) == 125 { depth -= 1 }
             if depth > 0 { i += 1 }
         }
+        if !css_text.is_char_boundary(body_start) || !css_text.is_char_boundary(i) { break }
         let body = css_text[body_start..i].clone()
         if i < n { i += 1 }
 
