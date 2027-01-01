@@ -44,7 +44,16 @@ static uint32_t g_ctx_h = 0;
     g_ev.y = (float)(-[event scrollingDeltaY]);
 }
 - (void)keyDown:(NSEvent*)event {
-    NSString* chars = [event characters];
+    NSEventModifierFlags mods = [event modifierFlags];
+    NSString* chars = [event charactersIgnoringModifiers];
+    if ((mods & NSEventModifierFlagCommand) && chars && [chars length] > 0) {
+        unichar c = [chars characterAtIndex:0];
+        if (c == 'l' || c == 'L') { [[self window] makeFirstResponder:g_url_field]; return; }
+        if (c == 't' || c == 'T') { g_ev.kind = 6; return; }
+        if (c == 'r' || c == 'R') { g_ev.kind = 5; return; }
+    }
+    if ([event keyCode] == 125) { g_ev.kind = 8; g_ev.y = 60.0f; return; }
+    if ([event keyCode] == 126) { g_ev.kind = 8; g_ev.y = -60.0f; return; }
     if ([event keyCode] == 51) { g_ev.kind = 11; g_ev.w = 1; return; }
     if ([event keyCode] == 36 || [event keyCode] == 76) { g_ev.kind = 11; g_ev.w = 2; return; }
     if (chars && [chars length] > 0) {

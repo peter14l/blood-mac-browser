@@ -188,9 +188,16 @@ pub fn eval_dom_scripts(mut dom: DomArena, script_src: str) -> Vec<str> {
     while i < lines.len() {
         let stmt = lines[i].trim()
         if stmt.starts_with("document.getElementById(") {
-            // Support document.getElementById("id").innerText = "text"
             if (try stmt.find(".innerText")) is .Ok(it_idx) {
                 let id_part = stmt[24..it_idx].trim()
+                let clean_id = id_part.replace(")", "").replace("\"", "").replace("'", "").trim()
+                if (try stmt.find("=")) is .Ok(eq_idx) {
+                    let rhs = stmt[(eq_idx + 1)..stmt.len()].trim()
+                    let val = rhs.replace("\"", "").replace("'", "").trim()
+                    let _ = dom.set_text_by_id(clean_id, val)
+                }
+            } else if (try stmt.find(".innerHTML")) is .Ok(ih_idx) {
+                let id_part = stmt[24..ih_idx].trim()
                 let clean_id = id_part.replace(")", "").replace("\"", "").replace("'", "").trim()
                 if (try stmt.find("=")) is .Ok(eq_idx) {
                     let rhs = stmt[(eq_idx + 1)..stmt.len()].trim()

@@ -85,6 +85,21 @@ static LRESULT CALLBACK blood_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
             }
             return 0;
         }
+        case WM_KEYDOWN: {
+            BOOL ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            if (ctrl && (wparam == 'L' || wparam == 'l') && g_edit_url) {
+                SetFocus(g_edit_url);
+                SendMessageW(g_edit_url, EM_SETSEL, 0, -1);
+                return 0;
+            }
+            if (ctrl && (wparam == 'T' || wparam == 't')) { g_ev.kind = 6; return 0; }
+            if (wparam == VK_F5 || (ctrl && (wparam == 'R' || wparam == 'r'))) { g_ev.kind = 5; return 0; }
+            if (wparam == VK_DOWN) { g_ev.kind = 8; g_ev.y = 60.0f; return 0; }
+            if (wparam == VK_UP)   { g_ev.kind = 8; g_ev.y = -60.0f; return 0; }
+            if (wparam == VK_NEXT) { g_ev.kind = 8; g_ev.y = 320.0f; return 0; }
+            if (wparam == VK_PRIOR){ g_ev.kind = 8; g_ev.y = -320.0f; return 0; }
+            break;
+        }
         case WM_CHAR: {
             if (GetFocus() == hwnd) {
                 uint32_t ch = (uint32_t)wparam;

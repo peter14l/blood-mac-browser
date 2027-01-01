@@ -15,12 +15,19 @@ pub struct TabState {
     pub focused_node: Option<u64>,
 }
 
+pub struct TabHitbox {
+    pub rect: Rect,
+    pub tab_index: u64,
+    pub is_close: bool,
+}
+
 pub struct BrowserState {
     pub tabs: Vec<TabState>,
     pub active_tab: u64,
     pub next_tab_id: u64,
     pub bookmarks: Vec<str>,
     pub image_cache: Map<str, Vec<u8>>,
+    pub tab_hitboxes: Vec<TabHitbox>,
 }
 
 pub fn BrowserState.new() -> BrowserState {
@@ -49,6 +56,7 @@ pub fn BrowserState.new() -> BrowserState {
         next_tab_id: 2,
         bookmarks: bookmarks,
         image_cache: Map.new<str, Vec<u8>>(),
+        tab_hitboxes: Vec.new<TabHitbox>(),
     }
 }
 
@@ -156,6 +164,31 @@ pub fn BrowserState.build_form_submit_url(b: BrowserState, action_raw: str) -> s
 }
 
 pub fn BrowserState.handle_click(mut b: BrowserState, x: f32, y: f32) -> Option<str> {
+    if y < 34.0 {
+        let t = 0u64
+        while t < b.tab_hitboxes.len() {
+            let r = b.tab_hitboxes[t].rect
+            if x >= r.x && x <= (r.x + r.w) && y >= r.y && y <= (r.y + r.h) {
+                let tidx = b.tab_hitboxes[t].tab_index
+                if b.tab_hitboxes[t].is_close && b.tabs.len() > 1 {
+                    // Close tab by shifting
+                    let new_tabs = Vec.new<TabState>()
+                    let k = 0u64
+                    while k < b.tabs.len() {
+                        if k != tidx { new_tabs.push(b.tabs[k].clone()) }
+                        k += 1
+                    }
+                    b.tabs = new_tabs
+                    if b.active_tab >= b.tabs.len() { b.active_tab = b.tabs.len() - 1 }
+                } else {
+                    b.active_tab = tidx
+                }
+                return .None
+            }
+            t += 1
+        }
+        return .None
+    }
     let idx = b.active_tab
     let inputs = b.tabs[idx].inputs
     let i = 0u64
@@ -238,10 +271,92 @@ pub fn BrowserState.prepare_display_list(mut b: BrowserState, width: u32, height
         dom, styles,
         b.tabs[idx].input_values.clone(),
         b.tabs[idx].focused_node,
-        width, height, b.tabs[idx].scroll_y
+        width, height, 34.0, b.tabs[idx].scroll_y
     )
     b.tabs[idx].links = dl.links.clone()
     b.tabs[idx].inputs = dl.inputs.clone()
+
+    // Build visual Tab Strip (top 34px) + Scrollbar
+    b.tab_hitboxes.clear()
+    let tab_bar_cmds = Vec.new<DisplayCmd>()
+    tab_bar_cmds.push(DisplayCmd.FillRect {
+        rect: Rect { x: 0.0, y: 0.0, w: width.to_f32(), h: 34.0 },
+        color: Color { r: 226, g: 232, b: 240, a: 255 },
+        radius: 0.0,
+    })
+    let tx = 8.0f32
+    let ti = 0u64
+    while ti < b.tabs.len() {
+        let is_act = (ti == idx)
+        let tab_w = 170.0f32
+        let bg = if is_act { Color { r: 255, g: 255, b: 255, a: 255 } } else { Color { r: 241, g: 245, b: 249, a: 255 } }
+        let label = b.tabs[ti].title.clone()
+        if label.len() > 18 { label = "${label[0..16]}.." }
+        tab_bar_cmds.push(DisplayCmd.FillRect {
+            rect: Rect { x: tx, y: 4.0, w: tab_w, h: 30.0 },
+            color: bg,
+            radius: 6.0,
+        })
+        tab_bar_cmds.push(DisplayCmd.DrawText {
+            rect: Rect { x: tx + 10.0, y: 10.0, w: tab_w - 34.0, h: 20.0 },
+            text: label,
+            color: Color { r: 15, g: 23, b: 42, a: 255 },
+            font_size: 12.0,
+            bold: is_act,
+            underline: false,
+        })
+        b.tab_hitboxes.push(TabHitbox {
+            rect: Rect { x: tx, y: 4.0, w: tab_w - 24.0, h: 30.0 },
+            tab_index: ti,
+            is_close: false,
+        })
+        if b.tabs.len() > 1 {
+            tab_bar_cmds.push(DisplayCmd.DrawText {
+                rect: Rect { x: tx + tab_w - 20.0, y: 9.0, w: 16.0, h: 20.0 },
+                text: "x",
+                color: Color { r: 100, g: 116, b: 139, a: 255 },
+                font_size: 12.0,
+                bold: false,
+                underline: false,
+            })
+            b.tab_hitboxes.push(TabHitbox {
+                rect: Rect { x: tx + tab_w - 24.0, y: 4.0, w: 24.0, h: 30.0 },
+                tab_index: ti,
+                is_close: true,
+            })
+        }
+        tx += tab_w + 6.0
+        ti += 1
+    }
+
+    // Append tab bar commands after page content so tab strip stays pinned on top
+    let k = 0u64
+    while k < tab_bar_cmds.len() {
+        dl.cmds.push(tab_bar_cmds[k].clone())
+        k += 1
+    }
+
+    // Draw right-edge scrollbar when content overflows
+    let view_h = if height > 34 { (height - 34).to_f32() } else { height.to_f32() }
+    if dl.content_height > view_h {
+        let sb_x = (width - 10).to_f32()
+        dl.cmds.push(DisplayCmd.FillRect {
+            rect: Rect { x: sb_x, y: 34.0, w: 10.0, h: view_h },
+            color: Color { r: 241, g: 245, b: 249, a: 255 },
+            radius: 0.0,
+        })
+        let ratio = view_h / dl.content_height
+        let thumb_h = view_h * ratio
+        if thumb_h < 28.0 { thumb_h = 28.0 }
+        let scroll_ratio = b.tabs[idx].scroll_y / dl.content_height
+        let thumb_y = 34.0 + (scroll_ratio * view_h)
+        if thumb_y + thumb_h > height.to_f32() { thumb_y = height.to_f32() - thumb_h }
+        dl.cmds.push(DisplayCmd.FillRect {
+            rect: Rect { x: sb_x + 2.0, y: thumb_y, w: 6.0, h: thumb_h },
+            color: Color { r: 148, g: 163, b: 184, a: 255 },
+            radius: 3.0,
+        })
+    }
     dl
 }
 

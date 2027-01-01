@@ -32,6 +32,7 @@ pub struct DisplayList {
     pub cmds: Vec<DisplayCmd>,
     pub links: Vec<LinkHitbox>,
     pub inputs: Vec<InputHitbox>,
+    pub content_height: f32,
 }
 
 fn find_ancestor_form_action(dom: DomArena, node_id: u64) -> str {
@@ -171,6 +172,54 @@ fn layout_node(
             radius: 0.0,
         })
         return (area_x, start_y + 14.0, 0.0)
+    }
+
+    if node.kind == .Element && node.tag == "select" {
+        let label = "Select"
+        let c = 0u64
+        while c < node.children.len() {
+            let cid = node.children[c]
+            if dom.nodes[cid].tag == "option" {
+                let tmp = ""
+                dom.collect_text(cid, mut tmp)
+                if !tmp.trim().is_empty() {
+                    label = tmp.trim()
+                    break
+                }
+            }
+            c += 1
+        }
+        let sel_w = 180.0f32
+        let sel_h = 32.0f32
+        let bx = cur_x
+        let by = cur_y
+        let nrh = row_h
+        if bx > area_x && (bx + sel_w) > (area_x + avail_w) {
+            bx = area_x
+            by = cur_y + row_h + 6.0
+            nrh = 0.0
+        }
+        dl.cmds.push(DisplayCmd.FillRect {
+            rect: Rect { x: bx, y: by + 4.0, w: sel_w, h: sel_h },
+            color: Color { r: 248, g: 250, b: 252, a: 255 },
+            radius: 6.0,
+        })
+        dl.cmds.push(DisplayCmd.StrokeRect {
+            rect: Rect { x: bx, y: by + 4.0, w: sel_w, h: sel_h },
+            color: Color { r: 203, g: 213, b: 225, a: 255 },
+            line_w: 1.0,
+            radius: 6.0,
+        })
+        dl.cmds.push(DisplayCmd.DrawText {
+            rect: Rect { x: bx + 10.0, y: by + 10.0, w: sel_w - 20.0, h: 22.0 },
+            text: "${label}  v",
+            color: Color { r: 51, g: 65, b: 85, a: 255 },
+            font_size: 13.0,
+            bold: false,
+            underline: false,
+        })
+        let out_rh = if (sel_h + 8.0) > nrh { sel_h + 8.0 } else { nrh }
+        return (bx + sel_w + 10.0, by, out_rh)
     }
 
     if node.kind == .Element && node.tag == "img" {
@@ -412,27 +461,31 @@ pub fn build_display_list(
     focused_node: Option<u64>,
     viewport_w: u32,
     viewport_h: u32,
+    top_offset: f32,
     scroll_y: f32,
 ) -> DisplayList {
     let dl = DisplayList {
         cmds: Vec.new<DisplayCmd>(),
         links: Vec.new<LinkHitbox>(),
         inputs: Vec.new<InputHitbox>(),
+        content_height: 0.0,
     }
     let _ = viewport_h
     let default_ink = Color { r: 24, g: 24, b: 27, a: 255 }
-    let (_rx, _ry, _rh) = layout_node(
+    let content_w = if viewport_w > 20 { (viewport_w - 14).to_f32() } else { viewport_w.to_f32() }
+    let (_rx, end_y, end_rh) = layout_node(
         dom, styles, input_values, focused_node,
-        0, 0.0, 0.0, 0.0 - scroll_y, 0.0, viewport_w.to_f32(),
+        0, 0.0, 0.0, top_offset - scroll_y, 0.0, content_w,
         default_ink, 15.0, false, false, .Left, "", mut dl
     )
+    dl.content_height = (end_y + end_rh + scroll_y) - top_offset
     dl
 }
 
 test "layout emits inputs, links, and inline flow" {
-    let dom = parse_html("<body><form action=\"/search\"><input type=\"text\" name=\"q\"><button type=\"submit\">Google Search</button><button type=\"submit\">I'm Feeling Lucky</button></form><a href=\"https://example.com\">One</a><a href=\"https://example.org\">Two</a></body>")
+    let dom = parse_html("<body><select><option>All Regions</option><option>US</option></select><form action=\"/search\"><input type=\"text\" name=\"q\"><button type=\"submit\">Google Search</button><button type=\"submit\">I'm Feeling Lucky</button></form><a href=\"https://example.com\">One</a><a href=\"https://example.org\">Two</a></body>")
     let styles = compute_styles(dom, Vec.new<CssRule>())
-    let dl = build_display_list(dom, styles, Map.new<u64, str>(), .None, 800, 600, 0.0)
+    let dl = build_display_list(dom, styles, Map.new<u64, str>(), .None, 800, 600, 34.0, 0.0)
     assert dl.inputs.len() == 3
     assert dl.links.len() == 2
     assert dl.links[1].rect.x > dl.links[0].rect.x
