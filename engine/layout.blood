@@ -24,6 +24,7 @@ pub struct InputHitbox {
 pub enum DisplayCmd {
     FillRect { rect: Rect, color: Color, radius: f32 },
     StrokeRect { rect: Rect, color: Color, line_w: f32, radius: f32 },
+    DrawIcon { kind: i32, x: f32, y: f32, size: f32, color: Color },
     DrawText { rect: Rect, text: str, color: Color, font_size: f32, bold: bool, underline: bool },
     DrawImage { rect: Rect, src: str },
 }
@@ -83,16 +84,17 @@ fn layout_node(
     if node.kind == .Text {
         let txt = node.text.clone()
         if txt.is_empty() { return (cur_x, cur_y, row_h) }
-        let avg_cw = inherit_size * 0.50
-        let est_w = (txt.len().to_f32() * avg_cw) + 6.0
+        let cw_factor = if inherit_bold { 0.51 } else { 0.46 }
+        let avg_cw = inherit_size * cw_factor
+        let est_w = (txt.len().to_f32() * avg_cw) + 2.0
         let line_h = inherit_size * 1.45
+        let show_ul = inherit_underline && (txt.len() <= 64)
 
         let draw_x = cur_x
         let draw_y = cur_y
         let next_row_h = row_h
 
-        if est_w <= (avail_w * 0.85) {
-            // Single-line inline flow with wrapping
+        if (draw_x + est_w) <= (area_x + avail_w) || est_w <= (avail_w * 0.75) {
             if draw_x > area_x && (draw_x + est_w) > (area_x + avail_w) {
                 draw_x = area_x
                 draw_y = cur_y + (if row_h > 0.0 { row_h + 4.0 } else { line_h + 4.0 })
@@ -104,12 +106,12 @@ fn layout_node(
                 draw_x = area_x + (avail_w - est_w)
             }
             dl.cmds.push(DisplayCmd.DrawText {
-                rect: Rect { x: draw_x, y: draw_y, w: est_w + 8.0, h: line_h + 4.0 },
+                rect: Rect { x: draw_x, y: draw_y, w: 2000.0, h: line_h + 4.0 },
                 text: txt,
                 color: inherit_color,
                 font_size: inherit_size,
                 bold: inherit_bold,
-                underline: inherit_underline,
+                underline: show_ul,
             })
             if !inherit_href.is_empty() {
                 dl.links.push(LinkHitbox {
@@ -118,9 +120,8 @@ fn layout_node(
                 })
             }
             let out_rh = if line_h > next_row_h { line_h } else { next_row_h }
-            return (draw_x + est_w + 8.0, draw_y, out_rh)
+            return (draw_x + est_w + 4.0, draw_y, out_rh)
         } else {
-            // Multi-line paragraph wrap
             if draw_x > area_x {
                 draw_x = area_x
                 draw_y = cur_y + (if row_h > 0.0 { row_h + 4.0 } else { line_h })
@@ -135,7 +136,7 @@ fn layout_node(
                 color: inherit_color,
                 font_size: inherit_size,
                 bold: inherit_bold,
-                underline: inherit_underline,
+                underline: show_ul,
             })
             if !inherit_href.is_empty() {
                 dl.links.push(LinkHitbox {
@@ -150,6 +151,16 @@ fn layout_node(
     let st = styles[node_id]
     if node.kind == .Element && st.display == .None {
         return (cur_x, cur_y, row_h)
+    }
+    if node.kind == .Element {
+        if dom.get_attr(node_id, "aria-hidden") == .Some("true") || dom.get_attr(node_id, "hidden").is_some() {
+            return (cur_x, cur_y, row_h)
+        }
+        if dom.get_attr(node_id, "class") is .Some(cls) {
+            if cls.contains("sr-only") || cls.contains("visually-hidden") || cls.contains("header--mobile") {
+                return (cur_x, cur_y, row_h)
+            }
+        }
     }
 
     if node.kind == .Element && node.tag == "br" {

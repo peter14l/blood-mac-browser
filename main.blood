@@ -5,12 +5,18 @@ extern service Shim {
     fn window_create(title: std.ffi.CStr, width: u32, height: u32) -> u64 = "blood_window_create"
     fn window_set_title(win: u64, title: [u8]) = "blood_window_set_title"
     fn window_set_url(win: u64, url: [u8]) = "blood_window_set_url"
+    fn omnibox_set_rect(win: u64, x: i32, y: i32, w: i32, h: i32) = "blood_omnibox_set_rect"
+    fn omnibox_set_theme(win: u64, dark: bool) = "blood_omnibox_set_theme"
+    fn omnibox_focus(win: u64) = "blood_omnibox_focus"
+    fn copy_to_clipboard(utf8: [u8]) = "blood_copy_to_clipboard"
+    fn show_context_menu(win: u64, x: f32, y: f32, has_link: bool, can_back: bool, can_fwd: bool) -> i32 = "blood_show_context_menu"
     fn surface_create(win: u64, tab_id: u64) -> u64 = "blood_surface_create"
     fn surface_resize(surf: u64, width: u32, height: u32, scale: f32) = "blood_surface_resize"
     fn surface_destroy(surf: u64) = "blood_surface_destroy"
     fn canvas_begin(surf: u64, width: u32, height: u32, r: u8, g: u8, b: u8) = "blood_canvas_begin"
     fn canvas_fill_rect(surf: u64, x: f32, y: f32, w: f32, h: f32, r: u8, g: u8, b: u8, a: u8, radius: f32) = "blood_canvas_fill_rect"
     fn canvas_stroke_rect(surf: u64, x: f32, y: f32, w: f32, h: f32, r: u8, g: u8, b: u8, a: u8, line_w: f32, radius: f32) = "blood_canvas_stroke_rect"
+    fn canvas_draw_icon(surf: u64, kind: i32, x: f32, y: f32, size: f32, r: u8, g: u8, b: u8) = "blood_canvas_draw_icon"
     fn canvas_draw_text(surf: u64, x: f32, y: f32, w: f32, h: f32, utf8: [u8], font_size: f32, bold: bool, underline: bool, r: u8, g: u8, b: u8, a: u8) = "blood_canvas_draw_text"
     fn canvas_draw_image(surf: u64, x: f32, y: f32, w: f32, h: f32, img: [u8]) = "blood_canvas_draw_image"
     fn canvas_end(surf: u64) = "blood_canvas_end"
@@ -30,7 +36,7 @@ extern service Shim {
 }
 
 pub fn default_window_title() -> str {
-    "BloodBrowser (0.2.0)"
+    "BloodBrowser (0.4.0)"
 }
 
 fn fetch_bytes_for_url(raw_url: str) -> Option<Vec<u8>> needs { Shim } {
@@ -39,9 +45,7 @@ fn fetch_bytes_for_url(raw_url: str) -> Option<Vec<u8>> needs { Shim } {
     let got_len = std.ffi.CSize.from_u64(0u64)
     let rc = Shim.http_fetch(url_bytes.view_of(), mut buf.items.slice_mut(0u64, buf.len()), mut got_len)
     let n = got_len.to_u64()
-    if rc == 0 && n > 0 {
-        return .Some(buf.slice(0u64, n))
-    }
+    if rc == 0 && n > 0 { return .Some(buf.slice(0u64, n)) }
     .None
 }
 
@@ -50,36 +54,45 @@ fn extract_query_param(url_str: str, key: str) -> str {
     if (try url_str.find(pat.clone())) is .Ok(idx) {
         let start = idx + pat.len()
         let rest = url_str[start..url_str.len()].clone()
-        if (try rest.find("&")) is .Ok(amp) {
-            return rest[0..amp].clone()
-        }
+        if (try rest.find("&")) is .Ok(amp) { return rest[0..amp].clone() }
         return rest
     }
     ""
 }
 
-fn fetch_page_bundle(raw_url: str) -> (str, str) needs { Shim } {
+fn fetch_page_bundle(mut b: BrowserState, raw_url: str) -> (str, str) needs { Shim } {
+    if raw_url.starts_with("about:action/") {
+        if raw_url == "about:action/theme/dark" { b.dark_theme = true }
+        else if raw_url == "about:action/theme/light" { b.dark_theme = false }
+        else if raw_url == "about:action/engine/duckduckgo" { b.search_engine = "DuckDuckGo" }
+        else if raw_url == "about:action/engine/bing" { b.search_engine = "Bing" }
+        else if raw_url == "about:action/clear-history" { b.history.clear() }
+        return (b.render_dynamic_about("settings"), "")
+    }
     let parsed = parse_url(raw_url.clone())
     if parsed.scheme == "about" {
-        return (builtin_about_page(parsed.host.clone()), "")
+        return (b.render_dynamic_about(parsed.host.clone()), "")
     }
     let normalized = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
         raw_url.clone()
     } else if !raw_url.contains(".") {
-        "https://html.duckduckgo.com/html/?q=${url_encode_query(raw_url.clone())}"
+        if b.search_engine == "Bing" {
+            "https://www.bing.com/search?q=${url_encode_query(raw_url.clone())}"
+        } else {
+            "https://html.duckduckgo.com/html/?q=${url_encode_query(raw_url.clone())}"
+        }
     } else {
         "https://${raw_url}"
     }
     if fetch_bytes_for_url(normalized.clone()) is .Some(bytes) {
         if (try std.text.from_utf8(bytes)) is .Ok(html) {
-            // If Google Search returns its JS-only gate, fall back to DuckDuckGo HTML with the same query
             if html.contains("/httpservice/retry/enablejs") {
                 let q = extract_query_param(normalized.clone(), "q")
                 if !q.is_empty() {
                     let ddg_url = "https://html.duckduckgo.com/html/?q=${q}"
                     if fetch_bytes_for_url(ddg_url) is .Some(dbytes) {
                         if (try std.text.from_utf8(dbytes)) is .Ok(dhtml) {
-                            return (dhtml, ".result { background-color: #f8fafc; border: 1px; border-radius: 10px; padding: 14px; margin: 10px; } .result__a { font-size: 18px; font-weight: bold; color: #1a0dab; } .result__url { color: #006621; font-size: 13px; } .result__snippet { color: #334155; font-size: 14px; }")
+                            return (dhtml, ".result { background-color: #f8fafc; border: 1px; border-radius: 10px; padding: 14px; margin: 10px; } .result__a { font-size: 18px; font-weight: bold; color: #1a0dab; } .result__url { color: #006621; font-size: 13px; text-decoration: none; } .result__snippet { color: #334155; font-size: 14px; text-decoration: none; }")
                         }
                     }
                 }
@@ -105,7 +118,10 @@ fn fetch_page_bundle(raw_url: str) -> (str, str) needs { Shim } {
 }
 
 fn present_display_list(surf: u64, mut b: BrowserState, dl: DisplayList, w: u32, h: u32) needs { Shim } {
-    Shim.canvas_begin(surf, w, h, 255u8, 255u8, 255u8)
+    let bg_r = if b.dark_theme { 15u8 } else { 255u8 }
+    let bg_g = if b.dark_theme { 23u8 } else { 255u8 }
+    let bg_b = if b.dark_theme { 42u8 } else { 255u8 }
+    Shim.canvas_begin(surf, w, h, bg_r, bg_g, bg_b)
     let i = 0u64
     while i < dl.cmds.len() {
         match dl.cmds[i] {
@@ -114,6 +130,9 @@ fn present_display_list(surf: u64, mut b: BrowserState, dl: DisplayList, w: u32,
             }
             .StrokeRect { rect, color, line_w, radius } => {
                 Shim.canvas_stroke_rect(surf, rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a, line_w, radius)
+            }
+            .DrawIcon { kind, x, y, size, color } => {
+                Shim.canvas_draw_icon(surf, kind, x, y, size, color.r, color.g, color.b)
             }
             .DrawText { rect, text, color, font_size, bold, underline } => {
                 let tb = std.bytes.of_str(text.clone())
@@ -134,17 +153,24 @@ fn present_display_list(surf: u64, mut b: BrowserState, dl: DisplayList, w: u32,
     Shim.canvas_end(surf)
 }
 
+fn sync_omnibox(win: u64, w: u32, dark: bool) needs { Shim } {
+    let omni_w = if w > 240 { (w.to_i32() - 210) - 68 } else { 80 }
+    Shim.omnibox_set_rect(win, 188, 48, omni_w, 22)
+    Shim.omnibox_set_theme(win, dark)
+}
+
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("Starting BloodBrowser...\n")?
-    let w = 1024u32
-    let h = 680u32
+    let w = 1080u32
+    let h = 720u32
     let browser = BrowserState.new()
 
     provide { blood_browser.Shim } {
         let _rc = Shim.init()
-        let win = Shim.window_create(c"BloodBrowser (0.2.0)", w, h)
+        let win = Shim.window_create(c"BloodBrowser (0.4.0)", w, h)
         let surf = Shim.surface_create(win, 1)
         Shim.surface_resize(surf, w, h, 1.0)
+        sync_omnibox(win, w, browser.dark_theme)
 
         let dl0 = browser.prepare_display_list(w, h)
         present_display_list(surf, mut browser, dl0, w, h)
@@ -164,27 +190,27 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                 let n = url_len.to_u64()
                 let u_slice = url_buf.slice(0u64, n)
                 if (try std.text.from_utf8(u_slice)) is .Ok(new_url) {
-                    let (html, css) = fetch_page_bundle(new_url.clone())
+                    let (html, css) = fetch_page_bundle(mut browser, new_url.clone())
                     browser.navigate_with_html(new_url, html, css)
                     dirty = true
                 }
             } else if kind == 3 {
                 if browser.pop_back_url() is .Some(prev_url) {
-                    let (html, css) = fetch_page_bundle(prev_url)
+                    let (html, css) = fetch_page_bundle(mut browser, prev_url)
                     browser.tabs[browser.active_tab].html_src = html
                     browser.tabs[browser.active_tab].extra_css = css
                     dirty = true
                 }
             } else if kind == 4 {
                 if browser.pop_forward_url() is .Some(fwd_url) {
-                    let (html, css) = fetch_page_bundle(fwd_url)
+                    let (html, css) = fetch_page_bundle(mut browser, fwd_url)
                     browser.tabs[browser.active_tab].html_src = html
                     browser.tabs[browser.active_tab].extra_css = css
                     dirty = true
                 }
             } else if kind == 5 {
                 let cur_url = browser.tabs[browser.active_tab].url.clone()
-                let (html, css) = fetch_page_bundle(cur_url)
+                let (html, css) = fetch_page_bundle(mut browser, cur_url)
                 browser.tabs[browser.active_tab].html_src = html
                 browser.tabs[browser.active_tab].extra_css = css
                 dirty = true
@@ -192,11 +218,54 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                 let _tid = browser.new_tab("about:home")
                 dirty = true
             } else if kind == 7 {
-                if browser.handle_click(ev_x, ev_y) is .Some(target_url) {
-                    let (html, css) = fetch_page_bundle(target_url.clone())
-                    browser.navigate_with_html(target_url, html, css)
+                let act = browser.handle_click(ev_x, ev_y)
+                if act.starts_with("nav:") {
+                    let target_url = act[4..act.len()].clone()
+                    let (html, css) = fetch_page_bundle(mut browser, target_url.clone())
+                    if !target_url.starts_with("about:action/") {
+                        browser.navigate_with_html(target_url, html, css)
+                    } else {
+                        browser.tabs[browser.active_tab].html_src = html
+                        browser.tabs[browser.active_tab].extra_css = css
+                    }
+                    dirty = true
+                } else if act == "chrome:back" {
+                    if browser.pop_back_url() is .Some(pu) {
+                        let (html, css) = fetch_page_bundle(mut browser, pu)
+                        browser.tabs[browser.active_tab].html_src = html
+                        browser.tabs[browser.active_tab].extra_css = css
+                        dirty = true
+                    }
+                } else if act == "chrome:forward" {
+                    if browser.pop_forward_url() is .Some(fu) {
+                        let (html, css) = fetch_page_bundle(mut browser, fu)
+                        browser.tabs[browser.active_tab].html_src = html
+                        browser.tabs[browser.active_tab].extra_css = css
+                        dirty = true
+                    }
+                } else if act == "chrome:reload" {
+                    let cu = browser.tabs[browser.active_tab].url.clone()
+                    let (html, css) = fetch_page_bundle(mut browser, cu)
+                    browser.tabs[browser.active_tab].html_src = html
+                    browser.tabs[browser.active_tab].extra_css = css
+                    dirty = true
+                } else if act == "chrome:home" {
+                    let (html, css) = fetch_page_bundle(mut browser, "about:home")
+                    browser.navigate_with_html("about:home", html, css)
+                    dirty = true
+                } else if act == "chrome:new_tab" {
+                    let _tid = browser.new_tab("about:home")
+                    dirty = true
+                } else if act == "chrome:bookmark" {
+                    browser.toggle_bookmark()
+                    dirty = true
+                } else if act == "chrome:settings" {
+                    let (html, css) = fetch_page_bundle(mut browser, "about:settings")
+                    browser.navigate_with_html("about:settings", html, css)
+                    dirty = true
+                } else if act == "chrome:redraw" {
+                    dirty = true
                 }
-                dirty = true
             } else if kind == 8 {
                 browser.scroll_by(ev_y)
                 dirty = true
@@ -204,20 +273,64 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                 w = ev_w
                 h = ev_h
                 Shim.surface_resize(surf, w, h, 1.0)
+                sync_omnibox(win, w, browser.dark_theme)
                 dirty = true
             } else if kind == 10 {
-                if browser.handle_key_char(ev_w) {
-                    dirty = true
-                }
+                if browser.handle_key_char(ev_w) { dirty = true }
             } else if kind == 11 {
                 if browser.handle_key_special(ev_w) is .Some(submit_url) {
-                    let (html, css) = fetch_page_bundle(submit_url.clone())
+                    let (html, css) = fetch_page_bundle(mut browser, submit_url.clone())
                     browser.navigate_with_html(submit_url, html, css)
                 }
                 dirty = true
+            } else if kind == 12 {
+                let link_opt = browser.hit_test_link(ev_x, ev_y)
+                let has_link = link_opt.is_some()
+                let cmd = Shim.show_context_menu(win, ev_x, ev_y, has_link, browser.can_go_back(), browser.can_go_forward())
+                if cmd == 1 {
+                    if browser.pop_back_url() is .Some(pu) {
+                        let (html, css) = fetch_page_bundle(mut browser, pu)
+                        browser.tabs[browser.active_tab].html_src = html
+                        dirty = true
+                    }
+                } else if cmd == 2 {
+                    if browser.pop_forward_url() is .Some(fu) {
+                        let (html, css) = fetch_page_bundle(mut browser, fu)
+                        browser.tabs[browser.active_tab].html_src = html
+                        dirty = true
+                    }
+                } else if cmd == 3 {
+                    let cu = browser.tabs[browser.active_tab].url.clone()
+                    let (html, css) = fetch_page_bundle(mut browser, cu)
+                    browser.tabs[browser.active_tab].html_src = html
+                    dirty = true
+                } else if cmd == 4 {
+                    if link_opt is .Some(lu) {
+                        let _tid = browser.new_tab(lu.clone())
+                        let (html, css) = fetch_page_bundle(mut browser, lu.clone())
+                        browser.navigate_with_html(lu, html, css)
+                        dirty = true
+                    }
+                } else if cmd == 5 {
+                    if link_opt is .Some(lu) {
+                        let lb = std.bytes.of_str(lu)
+                        Shim.copy_to_clipboard(lb.view_of())
+                    }
+                } else if cmd == 6 {
+                    let src = browser.tabs[browser.active_tab].html_src.clone()
+                    let escaped = src.replace("<", "&lt;").replace(">", "&gt;")
+                    let _tid = browser.new_tab("about:source")
+                    browser.navigate_with_html("about:source", "<html><head><title>Page Source</title></head><body><h1>Page Source</h1><p>${escaped}</p></body></html>", "")
+                    dirty = true
+                } else if cmd == 7 {
+                    let (html, css) = fetch_page_bundle(mut browser, "about:settings")
+                    browser.navigate_with_html("about:settings", html, css)
+                    dirty = true
+                }
             }
 
             if dirty {
+                sync_omnibox(win, w, browser.dark_theme)
                 let next_dl = browser.prepare_display_list(w, h)
                 present_display_list(surf, mut browser, next_dl, w, h)
                 let cur_u = std.bytes.of_str(browser.tabs[browser.active_tab].url.clone())
@@ -231,5 +344,5 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 
 test "default title" {
-    assert default_window_title() == "BloodBrowser (0.2.0)"
+    assert default_window_title() == "BloodBrowser (0.4.0)"
 }

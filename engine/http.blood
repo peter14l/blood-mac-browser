@@ -49,11 +49,25 @@ pub fn parse_http_response(raw: str) -> HttpResponse {
     }
 }
 
-pub fn builtin_about_page(target: str) -> str {
+pub fn builtin_about_page_with_state(target: str, dark: bool, engine_name: str, hist_count: u64, bm_count: u64) -> str {
+    let bg = if dark { "#0f172a" } else { "#ffffff" }
+    let card = if dark { "#1e293b" } else { "#f8fafc" }
+    let fg = if dark { "#f1f5f9" } else { "#0f172a" }
+    let sub = if dark { "#94a3b8" } else { "#64748b" }
+    let link_col = if dark { "#60a5fa" } else { "#2563eb" }
+
     if target == "blank" {
-        return "<html><body></body></html>"
+        return "<html><body style=\"background-color: ${bg}\"></body></html>"
     }
-    "<html><head><title>BloodBrowser Home</title><style>body { background-color: #ffffff; padding: 36px; } .hero { text-align: center; margin: 20px; } h1 { color: #1e293b; font-size: 34px; text-align: center; } .sub { color: #64748b; text-align: center; font-size: 15px; } .card { background-color: #f8fafc; border: 1px; border-radius: 12px; padding: 18px; margin: 16px; }</style></head><body><div class=\"hero\"><h1>BloodBrowser</h1><p class=\"sub\">Lightweight Native Browser Engine in Pure Blood (macOS &amp; Windows)</p></div><form action=\"https://html.duckduckgo.com/html/\" method=\"GET\" style=\"text-align: center\"><input type=\"text\" name=\"q\" placeholder=\"Search the web with DuckDuckGo...\"><button type=\"submit\">Search</button></form><div class=\"card\"><p id=\"js-status\" style=\"color: #16a34a; font-weight: bold\">Loading BloodJS...</p><hr><p>Quick Links:</p><p><a href=\"https://example.com\">Example.com</a></p><p><a href=\"https://html.duckduckgo.com/html/?q=blood+programming+language\">DuckDuckGo: Blood Language</a></p><p><a href=\"https://news.ycombinator.com\">Hacker News</a></p></div><script>document.getElementById(\"js-status\").innerText = \"BloodJS & Native ClearType/CoreText Engine Ready\";</script></body></html>"
+    if target == "settings" {
+        return "<html><head><title>Settings - BloodBrowser</title><style>body { background-color: ${bg}; color: ${fg}; padding: 36px; } h1 { color: ${fg}; font-size: 28px; } h2 { color: ${fg}; font-size: 18px; } .card { background-color: ${card}; border: 1px; border-radius: 12px; padding: 18px; margin: 14px; } .muted { color: ${sub}; font-size: 14px; } a { color: ${link_col}; }</style></head><body><h1>Browser Settings</h1><p class=\"muted\">Configure appearance, search engine, and local data.</p><div class=\"card\"><h2>Appearance</h2><p class=\"muted\">Current theme: ${if dark { "Dark" } else { "Light" }}</p><p><a href=\"about:action/theme/light\">Switch to Light Theme</a>  |  <a href=\"about:action/theme/dark\">Switch to Dark Theme</a></p></div><div class=\"card\"><h2>Default Search Engine</h2><p class=\"muted\">Current engine: ${engine_name}</p><p><a href=\"about:action/engine/duckduckgo\">DuckDuckGo (Recommended)</a>  |  <a href=\"about:action/engine/bing\">Bing</a></p></div><div class=\"card\"><h2>Privacy &amp; Storage</h2><p class=\"muted\">History entries: ${hist_count}  |  Bookmarks: ${bm_count}  |  App footprint: &lt; 1 MB</p><p><a href=\"about:action/clear-history\">Clear Browsing History</a>  |  <a href=\"about:history\">View History</a>  |  <a href=\"about:bookmarks\">View Bookmarks</a></p></div></body></html>"
+    }
+    let search_action = if engine_name == "Bing" { "https://www.bing.com/search" } else { "https://html.duckduckgo.com/html/" }
+    "<html><head><title>BloodBrowser Home</title><style>body { background-color: ${bg}; color: ${fg}; padding: 48px; } h1 { color: ${fg}; font-size: 34px; text-align: center; } .sub { color: ${sub}; text-align: center; font-size: 15px; } .card { background-color: ${card}; border: 1px; border-radius: 12px; padding: 20px; margin: 20px; } a { color: ${link_col}; }</style></head><body><h1>BloodBrowser</h1><p class=\"sub\">Native Blood Engine  |  ${engine_name} Search</p><form action=\"${search_action}\" method=\"GET\" style=\"text-align: center\"><input type=\"text\" name=\"q\" placeholder=\"Search the web or enter URL...\"><button type=\"submit\">Search</button></form><div class=\"card\"><p id=\"js-status\" style=\"color: #16a34a; font-weight: bold\">Initializing BloodJS...</p><hr><p><a href=\"https://example.com\">Example.com</a>  |  <a href=\"https://news.ycombinator.com\">Hacker News</a>  |  <a href=\"about:bookmarks\">Bookmarks</a>  |  <a href=\"about:history\">History</a>  |  <a href=\"about:settings\">Settings</a></p></div><script>document.getElementById(\"js-status\").innerText = \"BloodJS &amp; Native Vector Chrome Ready\";</script></body></html>"
+}
+
+pub fn builtin_about_page(target: str) -> str {
+    builtin_about_page_with_state(target, false, "DuckDuckGo", 0, 3)
 }
 
 test "http request and response parser" {

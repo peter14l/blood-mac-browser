@@ -318,6 +318,12 @@ fn apply_decls(mut st: ComputedStyle, decls: Vec<CssDecl>, mut vars: Map<str, st
             if parse_color(val) is .Some(c) { st.background = c }
         } else if decl.property == "font-size" {
             if parse_px(val) is .Some(px) { st.font_size = px }
+        } else if decl.property == "text-decoration" {
+            let td = std.text.ascii_lower_str(val)
+            if td.contains("none") { st.underline = false }
+            else if td.contains("underline") { st.underline = true }
+        } else if decl.property == "visibility" {
+            if std.text.ascii_lower_str(val) == "hidden" { st.display = .None }
         } else if decl.property == "font-weight" {
             let wv = std.text.ascii_lower_str(val)
             if wv == "bold" || wv == "700" || wv == "600" { st.bold = true }

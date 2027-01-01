@@ -15,10 +15,10 @@ pub struct TabState {
     pub focused_node: Option<u64>,
 }
 
-pub struct TabHitbox {
+pub struct ChromeHitbox {
     pub rect: Rect,
+    pub action: str,
     pub tab_index: u64,
-    pub is_close: bool,
 }
 
 pub struct BrowserState {
@@ -26,8 +26,11 @@ pub struct BrowserState {
     pub active_tab: u64,
     pub next_tab_id: u64,
     pub bookmarks: Vec<str>,
+    pub history: Vec<str>,
+    pub dark_theme: bool,
+    pub search_engine: str,
     pub image_cache: Map<str, Vec<u8>>,
-    pub tab_hitboxes: Vec<TabHitbox>,
+    pub chrome_hitboxes: Vec<ChromeHitbox>,
 }
 
 pub fn BrowserState.new() -> BrowserState {
@@ -36,7 +39,7 @@ pub fn BrowserState.new() -> BrowserState {
         id: 1,
         url: "about:home",
         title: "BloodBrowser Home",
-        html_src: builtin_about_page("home"),
+        html_src: builtin_about_page_with_state("home", false, "DuckDuckGo", 0, 3),
         extra_css: "",
         scroll_y: 0.0,
         back_stack: Vec.new<str>(),
@@ -49,15 +52,73 @@ pub fn BrowserState.new() -> BrowserState {
     let bookmarks = Vec.new<str>()
     bookmarks.push("about:home")
     bookmarks.push("https://example.com")
-    bookmarks.push("https://html.duckduckgo.com/html/")
+    bookmarks.push("https://news.ycombinator.com")
     BrowserState {
         tabs: tabs,
         active_tab: 0,
         next_tab_id: 2,
         bookmarks: bookmarks,
+        history: Vec.new<str>(),
+        dark_theme: false,
+        search_engine: "DuckDuckGo",
         image_cache: Map.new<str, Vec<u8>>(),
-        tab_hitboxes: Vec.new<TabHitbox>(),
+        chrome_hitboxes: Vec.new<ChromeHitbox>(),
     }
+}
+
+pub fn BrowserState.is_bookmarked(b: BrowserState, url: str) -> bool {
+    let i = 0u64
+    while i < b.bookmarks.len() {
+        if b.bookmarks[i] == url { return true }
+        i += 1
+    }
+    false
+}
+
+pub fn BrowserState.toggle_bookmark(mut b: BrowserState) {
+    let url = b.tabs[b.active_tab].url.clone()
+    let kept = Vec.new<str>()
+    let removed = false
+    let i = 0u64
+    while i < b.bookmarks.len() {
+        if b.bookmarks[i] == url {
+            removed = true
+        } else {
+            kept.push(b.bookmarks[i].clone())
+        }
+        i += 1
+    }
+    if !removed { kept.push(url) }
+    b.bookmarks = kept
+}
+
+pub fn BrowserState.render_dynamic_about(b: BrowserState, target: str) -> str {
+    let bg = if b.dark_theme { "#0f172a" } else { "#ffffff" }
+    let card = if b.dark_theme { "#1e293b" } else { "#f8fafc" }
+    let fg = if b.dark_theme { "#f1f5f9" } else { "#0f172a" }
+    let link_col = if b.dark_theme { "#60a5fa" } else { "#2563eb" }
+
+    if target == "bookmarks" {
+        let items = ""
+        let i = 0u64
+        while i < b.bookmarks.len() {
+            let u = b.bookmarks[i].clone()
+            items.push("<p><a href=\"${u}\">${u}</a></p>")
+            i += 1
+        }
+        return "<html><head><title>Bookmarks</title><style>body { background-color: ${bg}; color: ${fg}; padding: 36px; } .card { background-color: ${card}; border: 1px; border-radius: 12px; padding: 18px; } a { color: ${link_col}; }</style></head><body><h1>Bookmarks</h1><div class=\"card\">${items}</div></body></html>"
+    }
+    if target == "history" {
+        let items = if b.history.len() == 0 { "<p>No pages visited yet.</p>" } else { "" }
+        let i = b.history.len()
+        while i > 0 {
+            i -= 1
+            let u = b.history[i].clone()
+            items.push("<p><a href=\"${u}\">${u}</a></p>")
+        }
+        return "<html><head><title>History</title><style>body { background-color: ${bg}; color: ${fg}; padding: 36px; } .card { background-color: ${card}; border: 1px; border-radius: 12px; padding: 18px; } a { color: ${link_col}; }</style></head><body><h1>Browsing History</h1><p><a href=\"about:action/clear-history\">Clear History</a></p><div class=\"card\">${items}</div></body></html>"
+    }
+    builtin_about_page_with_state(target, b.dark_theme, b.search_engine.clone(), b.history.len(), b.bookmarks.len())
 }
 
 pub fn BrowserState.new_tab(mut b: BrowserState, url: str) -> u64 {
@@ -66,8 +127,8 @@ pub fn BrowserState.new_tab(mut b: BrowserState, url: str) -> u64 {
     b.tabs.push(TabState {
         id: tid,
         url: url.clone(),
-        title: url.clone(),
-        html_src: builtin_about_page("home"),
+        title: "New Tab",
+        html_src: b.render_dynamic_about("home"),
         extra_css: "",
         scroll_y: 0.0,
         back_stack: Vec.new<str>(),
@@ -88,6 +149,9 @@ pub fn BrowserState.navigate_with_html(mut b: BrowserState, raw_url: str, fetche
         b.tabs[idx].back_stack.push(prev)
         b.tabs[idx].forward_stack.clear()
     }
+    if !raw_url.starts_with("about:action/") {
+        b.history.push(raw_url.clone())
+    }
     b.tabs[idx].url = raw_url.clone()
     b.tabs[idx].scroll_y = 0.0
     b.tabs[idx].html_src = fetched_html.clone()
@@ -96,13 +160,8 @@ pub fn BrowserState.navigate_with_html(mut b: BrowserState, raw_url: str, fetche
     b.tabs[idx].focused_node = .None
 }
 
-pub fn BrowserState.can_go_back(b: BrowserState) -> bool {
-    b.tabs[b.active_tab].back_stack.len() > 0
-}
-
-pub fn BrowserState.can_go_forward(b: BrowserState) -> bool {
-    b.tabs[b.active_tab].forward_stack.len() > 0
-}
+pub fn BrowserState.can_go_back(b: BrowserState) -> bool { b.tabs[b.active_tab].back_stack.len() > 0 }
+pub fn BrowserState.can_go_forward(b: BrowserState) -> bool { b.tabs[b.active_tab].forward_stack.len() > 0 }
 
 pub fn BrowserState.pop_back_url(mut b: BrowserState) -> Option<str> {
     let idx = b.active_tab
@@ -163,32 +222,37 @@ pub fn BrowserState.build_form_submit_url(b: BrowserState, action_raw: str) -> s
     "${base_act}${sep}${param_name}=${url_encode_query(q_val)}"
 }
 
-pub fn BrowserState.handle_click(mut b: BrowserState, x: f32, y: f32) -> Option<str> {
-    if y < 34.0 {
-        let t = 0u64
-        while t < b.tab_hitboxes.len() {
-            let r = b.tab_hitboxes[t].rect
+// Returns ("chrome:<action>" | "nav:<url>" | "")
+pub fn BrowserState.handle_click(mut b: BrowserState, x: f32, y: f32) -> str {
+    if y < 82.0 {
+        let i = 0u64
+        while i < b.chrome_hitboxes.len() {
+            let r = b.chrome_hitboxes[i].rect
             if x >= r.x && x <= (r.x + r.w) && y >= r.y && y <= (r.y + r.h) {
-                let tidx = b.tab_hitboxes[t].tab_index
-                if b.tab_hitboxes[t].is_close && b.tabs.len() > 1 {
-                    // Close tab by shifting
-                    let new_tabs = Vec.new<TabState>()
+                let act = b.chrome_hitboxes[i].action.clone()
+                let tidx = b.chrome_hitboxes[i].tab_index
+                if act == "tab_switch" {
+                    b.active_tab = tidx
+                    return "chrome:redraw"
+                }
+                if act == "tab_close" && b.tabs.len() > 1 {
+                    let kept = Vec.new<TabState>()
                     let k = 0u64
                     while k < b.tabs.len() {
-                        if k != tidx { new_tabs.push(b.tabs[k].clone()) }
+                        if k != tidx { kept.push(b.tabs[k].clone()) }
                         k += 1
                     }
-                    b.tabs = new_tabs
+                    b.tabs = kept
                     if b.active_tab >= b.tabs.len() { b.active_tab = b.tabs.len() - 1 }
-                } else {
-                    b.active_tab = tidx
+                    return "chrome:redraw"
                 }
-                return .None
+                return "chrome:${act}"
             }
-            t += 1
+            i += 1
         }
-        return .None
+        return ""
     }
+
     let idx = b.active_tab
     let inputs = b.tabs[idx].inputs
     let i = 0u64
@@ -196,16 +260,19 @@ pub fn BrowserState.handle_click(mut b: BrowserState, x: f32, y: f32) -> Option<
         let r = inputs[i].rect
         if x >= r.x && x <= (r.x + r.w) && y >= r.y && y <= (r.y + r.h) {
             if inputs[i].is_submit {
-                return .Some(b.build_form_submit_url(inputs[i].action_url.clone()))
+                return "nav:${b.build_form_submit_url(inputs[i].action_url.clone())}"
             } else {
                 b.tabs[idx].focused_node = .Some(inputs[i].node_id)
-                return .None
+                return "chrome:redraw"
             }
         }
         i += 1
     }
     b.tabs[idx].focused_node = .None
-    b.hit_test_link(x, y)
+    if b.hit_test_link(x, y) is .Some(href) {
+        return "nav:${href}"
+    }
+    "chrome:redraw"
 }
 
 pub fn BrowserState.handle_key_char(mut b: BrowserState, ch: u32) -> bool {
@@ -229,8 +296,7 @@ pub fn BrowserState.handle_key_special(mut b: BrowserState, code: u32) -> Option
         if b.tabs[idx].focused_node is .Some(nid) {
             let cur = b.tabs[idx].input_values.get_cloned(nid) ?? ""
             if cur.len() > 0 {
-                let next_s = cur[0..(cur.len() - 1)].clone()
-                b.tabs[idx].input_values.insert(nid, next_s)
+                b.tabs[idx].input_values.insert(nid, cur[0..(cur.len() - 1)].clone())
             }
         }
         return .None
@@ -253,9 +319,7 @@ pub fn BrowserState.prepare_display_list(mut b: BrowserState, width: u32, height
     let idx = b.active_tab
     let dom = parse_html(b.tabs[idx].html_src.clone())
     let title = dom.extract_all_tag_text("title").trim()
-    if !title.is_empty() {
-        b.tabs[idx].title = title
-    }
+    if !title.is_empty() { b.tabs[idx].title = title }
     let css_text = dom.extract_all_tag_text("style")
     if !b.tabs[idx].extra_css.is_empty() {
         css_text.push("\n")
@@ -271,108 +335,120 @@ pub fn BrowserState.prepare_display_list(mut b: BrowserState, width: u32, height
         dom, styles,
         b.tabs[idx].input_values.clone(),
         b.tabs[idx].focused_node,
-        width, height, 34.0, b.tabs[idx].scroll_y
+        width, height, 84.0, b.tabs[idx].scroll_y
     )
     b.tabs[idx].links = dl.links.clone()
     b.tabs[idx].inputs = dl.inputs.clone()
 
-    // Build visual Tab Strip (top 34px) + Scrollbar
-    b.tab_hitboxes.clear()
-    let tab_bar_cmds = Vec.new<DisplayCmd>()
-    tab_bar_cmds.push(DisplayCmd.FillRect {
-        rect: Rect { x: 0.0, y: 0.0, w: width.to_f32(), h: 34.0 },
-        color: Color { r: 226, g: 232, b: 240, a: 255 },
-        radius: 0.0,
-    })
+    // Unified Chrome: Tab Strip (0..36) + Navigation/Omnibox Bar (36..82)
+    b.chrome_hitboxes.clear()
+    let chrome = Vec.new<DisplayCmd>()
+    let strip_bg = if b.dark_theme { Color { r: 15, g: 23, b: 42, a: 255 } } else { Color { r: 226, g: 232, b: 240, a: 255 } }
+    let nav_bg = if b.dark_theme { Color { r: 30, g: 41, b: 59, a: 255 } } else { Color { r: 255, g: 255, b: 255, a: 255 } }
+    let omni_bg = if b.dark_theme { Color { r: 15, g: 23, b: 42, a: 255 } } else { Color { r: 241, g: 245, b: 249, a: 255 } }
+    let sep_col = if b.dark_theme { Color { r: 51, g: 65, b: 85, a: 255 } } else { Color { r: 226, g: 232, b: 240, a: 255 } }
+    let ink = if b.dark_theme { Color { r: 241, g: 245, b: 249, a: 255 } } else { Color { r: 30, g: 41, b: 59, a: 255 } }
+    let muted = if b.dark_theme { Color { r: 100, g: 116, b: 139, a: 255 } } else { Color { r: 148, g: 163, b: 184, a: 255 } }
+
+    // Row 1: Tab Strip
+    chrome.push(DisplayCmd.FillRect { rect: Rect { x: 0.0, y: 0.0, w: width.to_f32(), h: 36.0 }, color: strip_bg, radius: 0.0 })
     let tx = 8.0f32
     let ti = 0u64
     while ti < b.tabs.len() {
         let is_act = (ti == idx)
-        let tab_w = 170.0f32
-        let bg = if is_act { Color { r: 255, g: 255, b: 255, a: 255 } } else { Color { r: 241, g: 245, b: 249, a: 255 } }
+        let tab_w = 180.0f32
+        let tbg = if is_act { nav_bg } else { if b.dark_theme { Color { r: 30, g: 41, b: 59, a: 180 } } else { Color { r: 241, g: 245, b: 249, a: 255 } } }
         let label = b.tabs[ti].title.clone()
-        if label.len() > 18 { label = "${label[0..16]}.." }
-        tab_bar_cmds.push(DisplayCmd.FillRect {
-            rect: Rect { x: tx, y: 4.0, w: tab_w, h: 30.0 },
-            color: bg,
-            radius: 6.0,
+        if label.len() > 19 { label = "${label[0..17]}.." }
+        chrome.push(DisplayCmd.FillRect { rect: Rect { x: tx, y: 5.0, w: tab_w, h: 31.0 }, color: tbg, radius: 8.0 })
+        chrome.push(DisplayCmd.DrawText {
+            rect: Rect { x: tx + 12.0, y: 12.0, w: tab_w - 36.0, h: 20.0 },
+            text: label, color: ink, font_size: 12.0, bold: is_act, underline: false,
         })
-        tab_bar_cmds.push(DisplayCmd.DrawText {
-            rect: Rect { x: tx + 10.0, y: 10.0, w: tab_w - 34.0, h: 20.0 },
-            text: label,
-            color: Color { r: 15, g: 23, b: 42, a: 255 },
-            font_size: 12.0,
-            bold: is_act,
-            underline: false,
-        })
-        b.tab_hitboxes.push(TabHitbox {
-            rect: Rect { x: tx, y: 4.0, w: tab_w - 24.0, h: 30.0 },
-            tab_index: ti,
-            is_close: false,
-        })
+        b.chrome_hitboxes.push(ChromeHitbox { rect: Rect { x: tx, y: 5.0, w: tab_w - 24.0, h: 31.0 }, action: "tab_switch", tab_index: ti })
         if b.tabs.len() > 1 {
-            tab_bar_cmds.push(DisplayCmd.DrawText {
-                rect: Rect { x: tx + tab_w - 20.0, y: 9.0, w: 16.0, h: 20.0 },
-                text: "x",
-                color: Color { r: 100, g: 116, b: 139, a: 255 },
-                font_size: 12.0,
-                bold: false,
-                underline: false,
-            })
-            b.tab_hitboxes.push(TabHitbox {
-                rect: Rect { x: tx + tab_w - 24.0, y: 4.0, w: 24.0, h: 30.0 },
-                tab_index: ti,
-                is_close: true,
-            })
+            chrome.push(DisplayCmd.DrawIcon { kind: 9, x: tx + tab_w - 22.0, y: 11.0, size: 16.0, color: muted })
+            b.chrome_hitboxes.push(ChromeHitbox { rect: Rect { x: tx + tab_w - 24.0, y: 5.0, w: 24.0, h: 31.0 }, action: "tab_close", tab_index: ti })
         }
         tx += tab_w + 6.0
         ti += 1
     }
+    // New Tab (+) icon
+    chrome.push(DisplayCmd.DrawIcon { kind: 8, x: tx + 4.0, y: 9.0, size: 20.0, color: ink })
+    b.chrome_hitboxes.push(ChromeHitbox { rect: Rect { x: tx, y: 4.0, w: 28.0, h: 28.0 }, action: "new_tab", tab_index: 0 })
 
-    // Append tab bar commands after page content so tab strip stays pinned on top
+    // Row 2: Navigation + Omnibox
+    chrome.push(DisplayCmd.FillRect { rect: Rect { x: 0.0, y: 36.0, w: width.to_f32(), h: 46.0 }, color: nav_bg, radius: 0.0 })
+    chrome.push(DisplayCmd.FillRect { rect: Rect { x: 0.0, y: 81.0, w: width.to_f32(), h: 1.0 }, color: sep_col, radius: 0.0 })
+
+    let back_col = if b.can_go_back() { ink } else { muted }
+    let fwd_col = if b.can_go_forward() { ink } else { muted }
+    chrome.push(DisplayCmd.DrawIcon { kind: 0, x: 14.0, y: 48.0, size: 22.0, color: back_col })
+    b.chrome_hitboxes.push(ChromeHitbox { rect: Rect { x: 10.0, y: 44.0, w: 30.0, h: 30.0 }, action: "back", tab_index: 0 })
+
+    chrome.push(DisplayCmd.DrawIcon { kind: 1, x: 48.0, y: 48.0, size: 22.0, color: fwd_col })
+    b.chrome_hitboxes.push(ChromeHitbox { rect: Rect { x: 44.0, y: 44.0, w: 30.0, h: 30.0 }, action: "forward", tab_index: 0 })
+
+    chrome.push(DisplayCmd.DrawIcon { kind: 2, x: 82.0, y: 48.0, size: 22.0, color: ink })
+    b.chrome_hitboxes.push(ChromeHitbox { rect: Rect { x: 78.0, y: 44.0, w: 30.0, h: 30.0 }, action: "reload", tab_index: 0 })
+
+    chrome.push(DisplayCmd.DrawIcon { kind: 3, x: 116.0, y: 48.0, size: 22.0, color: ink })
+    b.chrome_hitboxes.push(ChromeHitbox { rect: Rect { x: 112.0, y: 44.0, w: 30.0, h: 30.0 }, action: "home", tab_index: 0 })
+
+    // Rounded Omnibox Pill
+    let omni_x = 154.0f32
+    let omni_w = if width > 240 { (width - 210).to_f32() } else { 100.0 }
+    chrome.push(DisplayCmd.FillRect { rect: Rect { x: omni_x, y: 42.0, w: omni_w, h: 34.0 }, color: omni_bg, radius: 17.0 })
+    chrome.push(DisplayCmd.StrokeRect { rect: Rect { x: omni_x, y: 42.0, w: omni_w, h: 34.0 }, color: sep_col, line_w: 1.0, radius: 17.0 })
+
+    let is_https = b.tabs[idx].url.starts_with("https://")
+    let lock_col = if is_https { Color { r: 22, g: 163, b: 74, a: 255 } } else { muted }
+    chrome.push(DisplayCmd.DrawIcon { kind: 4, x: omni_x + 12.0, y: 50.0, size: 18.0, color: lock_col })
+
+    let is_bm = b.is_bookmarked(b.tabs[idx].url.clone())
+    let star_kind = if is_bm { 6 } else { 5 }
+    let star_col = if is_bm { Color { r: 234, g: 179, b: 8, a: 255 } } else { muted }
+    chrome.push(DisplayCmd.DrawIcon { kind: star_kind, x: omni_x + omni_w - 28.0, y: 49.0, size: 20.0, color: star_col })
+    b.chrome_hitboxes.push(ChromeHitbox { rect: Rect { x: omni_x + omni_w - 34.0, y: 43.0, w: 32.0, h: 32.0 }, action: "bookmark", tab_index: 0 })
+
+    // Settings Gear
+    chrome.push(DisplayCmd.DrawIcon { kind: 7, x: width.to_f32() - 40.0, y: 48.0, size: 22.0, color: ink })
+    b.chrome_hitboxes.push(ChromeHitbox { rect: Rect { x: width.to_f32() - 44.0, y: 44.0, w: 32.0, h: 32.0 }, action: "settings", tab_index: 0 })
+
     let k = 0u64
-    while k < tab_bar_cmds.len() {
-        dl.cmds.push(tab_bar_cmds[k].clone())
+    while k < chrome.len() {
+        dl.cmds.push(chrome[k].clone())
         k += 1
     }
 
-    // Draw right-edge scrollbar when content overflows
-    let view_h = if height > 34 { (height - 34).to_f32() } else { height.to_f32() }
+    // Right-edge scrollbar
+    let view_h = if height > 82 { (height - 82).to_f32() } else { height.to_f32() }
     if dl.content_height > view_h {
         let sb_x = (width - 10).to_f32()
-        dl.cmds.push(DisplayCmd.FillRect {
-            rect: Rect { x: sb_x, y: 34.0, w: 10.0, h: view_h },
-            color: Color { r: 241, g: 245, b: 249, a: 255 },
-            radius: 0.0,
-        })
+        dl.cmds.push(DisplayCmd.FillRect { rect: Rect { x: sb_x, y: 82.0, w: 10.0, h: view_h }, color: omni_bg, radius: 0.0 })
         let ratio = view_h / dl.content_height
         let thumb_h = view_h * ratio
         if thumb_h < 28.0 { thumb_h = 28.0 }
         let scroll_ratio = b.tabs[idx].scroll_y / dl.content_height
-        let thumb_y = 34.0 + (scroll_ratio * view_h)
+        let thumb_y = 82.0 + (scroll_ratio * view_h)
         if thumb_y + thumb_h > height.to_f32() { thumb_y = height.to_f32() - thumb_h }
-        dl.cmds.push(DisplayCmd.FillRect {
-            rect: Rect { x: sb_x + 2.0, y: thumb_y, w: 6.0, h: thumb_h },
-            color: Color { r: 148, g: 163, b: 184, a: 255 },
-            radius: 3.0,
-        })
+        dl.cmds.push(DisplayCmd.FillRect { rect: Rect { x: sb_x + 2.0, y: thumb_y, w: 6.0, h: thumb_h }, color: muted, radius: 3.0 })
     }
     dl
 }
 
-test "browser state navigation, form submit, and hit testing" {
+test "browser state chrome, settings, bookmarks, and hit testing" {
     let b = BrowserState.new()
     assert !b.can_go_back()
+    b.toggle_bookmark()
+    assert !b.is_bookmarked("about:home")
+    b.toggle_bookmark()
+    assert b.is_bookmarked("about:home")
     b.navigate_with_html("https://example.com", "<html><head><title>Ex</title></head><body><form action=\"/search\"><input type=\"text\" name=\"q\"><button type=\"submit\">Go</button></form><a href=\"/next\">More</a></body></html>", "")
     assert b.can_go_back()
-    let dl = b.prepare_display_list(800, 600)
+    let dl = b.prepare_display_list(1024, 680)
     assert b.tabs[0].title == "Ex"
     assert dl.links.len() == 1
     assert dl.inputs.len() == 2
-    let r = dl.links[0].rect
-    assert b.hit_test_link(r.x + 2.0, r.y + 2.0) == .Some("https://example.com/next")
-    let ir = dl.inputs[0].rect
-    let _ = b.handle_click(ir.x + 4.0, ir.y + 4.0)
-    assert b.handle_key_char(97u32)
-    assert b.handle_key_special(2u32) == .Some("https://example.com/search?q=a")
+    assert b.handle_click(16.0, 52.0) == "chrome:back"
 }

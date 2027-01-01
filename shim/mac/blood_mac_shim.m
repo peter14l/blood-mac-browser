@@ -1,13 +1,9 @@
 #import <Cocoa/Cocoa.h>
-#import <Metal/Metal.h>
-#import <QuartzCore/CAMetalLayer.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>
 #include <string.h>
 #include "../blood_shim.h"
-
-#define TOOLBAR_H 46.0
 
 typedef struct {
     int32_t kind;
@@ -39,6 +35,12 @@ static uint32_t g_ctx_h = 0;
     g_ev.x = (float)p.x;
     g_ev.y = (float)p.y;
 }
+- (void)rightMouseDown:(NSEvent*)event {
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    g_ev.kind = 12;
+    g_ev.x = (float)p.x;
+    g_ev.y = (float)p.y;
+}
 - (void)scrollWheel:(NSEvent*)event {
     g_ev.kind = 8;
     g_ev.y = (float)(-[event scrollingDeltaY]);
@@ -56,25 +58,18 @@ static uint32_t g_ctx_h = 0;
     if ([event keyCode] == 126) { g_ev.kind = 8; g_ev.y = -60.0f; return; }
     if ([event keyCode] == 51) { g_ev.kind = 11; g_ev.w = 1; return; }
     if ([event keyCode] == 36 || [event keyCode] == 76) { g_ev.kind = 11; g_ev.w = 2; return; }
-    if (chars && [chars length] > 0) {
-        unichar ch = [chars characterAtIndex:0];
-        if (ch >= 32 && ch < 127) {
-            g_ev.kind = 10;
-            g_ev.w = (uint32_t)ch;
-        }
+    NSString* rawChars = [event characters];
+    if (rawChars && [rawChars length] > 0) {
+        unichar ch = [rawChars characterAtIndex:0];
+        if (ch >= 32 && ch < 127) { g_ev.kind = 10; g_ev.w = (uint32_t)ch; }
     }
 }
 @end
 
 @interface BloodChromeTarget : NSObject
 @end
-
 @implementation BloodChromeTarget
-- (void)onBack:(id)sender { (void)sender; g_ev.kind = 3; }
-- (void)onForward:(id)sender { (void)sender; g_ev.kind = 4; }
-- (void)onReload:(id)sender { (void)sender; g_ev.kind = 5; }
-- (void)onNewTab:(id)sender { (void)sender; g_ev.kind = 6; }
-- (void)onGo:(id)sender {
+- (void)onUrlSubmit:(id)sender {
     (void)sender;
     if (g_url_field) {
         const char* u = [[g_url_field stringValue] UTF8String];
@@ -87,6 +82,13 @@ static uint32_t g_ctx_h = 0;
 }
 @end
 
+@interface BloodMenuHelper : NSObject
+@property (nonatomic, assign) int32_t chosen;
+@end
+@implementation BloodMenuHelper
+- (void)pick:(NSMenuItem*)item { _chosen = (int32_t)[item tag]; }
+@end
+
 @interface BloodWindowDelegate : NSObject <NSWindowDelegate>
 @end
 @implementation BloodWindowDelegate
@@ -95,11 +97,9 @@ static uint32_t g_ctx_h = 0;
     (void)notification;
     if (g_main_window) {
         NSRect cr = [[g_main_window contentView] bounds];
-        uint32_t vw = (uint32_t)(cr.size.width > 100 ? cr.size.width : 100);
-        uint32_t vh = (uint32_t)(cr.size.height > TOOLBAR_H + 40 ? cr.size.height - TOOLBAR_H : 40);
         g_ev.kind = 9;
-        g_ev.w = vw;
-        g_ev.h = vh;
+        g_ev.w = (uint32_t)(cr.size.width > 100 ? cr.size.width : 100);
+        g_ev.h = (uint32_t)(cr.size.height > 100 ? cr.size.height : 100);
     }
 }
 @end
@@ -120,7 +120,7 @@ int32_t blood_shim_init(void) {
 
 BloodWindowHandle blood_window_create(const char* title_utf8, uint32_t width, uint32_t height) {
     @autoreleasepool {
-        NSRect frame = NSMakeRect(100, 100, (CGFloat)width, (CGFloat)(height + TOOLBAR_H));
+        NSRect frame = NSMakeRect(100, 100, (CGFloat)width, (CGFloat)height);
         NSWindowStyleMask style = NSWindowStyleMaskTitled |
                                   NSWindowStyleMaskClosable |
                                   NSWindowStyleMaskMiniaturizable |
@@ -133,54 +133,21 @@ BloodWindowHandle blood_window_create(const char* title_utf8, uint32_t width, ui
         [g_main_window setTitle:title];
         [g_main_window setDelegate:g_wdel];
 
-        NSView* root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height + TOOLBAR_H)];
-        [root setWantsLayer:YES];
-        [root.layer setBackgroundColor:[[NSColor colorWithRed:0.95 green:0.96 blue:0.97 alpha:1.0] CGColor]];
-        [g_main_window setContentView:root];
-
-        CGFloat barY = height + 9.0;
-        NSButton* btnBack = [[NSButton alloc] initWithFrame:NSMakeRect(10, barY, 30, 28)];
-        [btnBack setBezelStyle:NSBezelStyleRounded];
-        [btnBack setTitle:@"<"]; [btnBack setTarget:g_target]; [btnBack setAction:@selector(onBack:)];
-        [btnBack setAutoresizingMask:NSViewMinYMargin];
-        [root addSubview:btnBack];
-
-        NSButton* btnFwd = [[NSButton alloc] initWithFrame:NSMakeRect(42, barY, 30, 28)];
-        [btnFwd setBezelStyle:NSBezelStyleRounded];
-        [btnFwd setTitle:@">"]; [btnFwd setTarget:g_target]; [btnFwd setAction:@selector(onForward:)];
-        [btnFwd setAutoresizingMask:NSViewMinYMargin];
-        [root addSubview:btnFwd];
-
-        NSButton* btnRel = [[NSButton alloc] initWithFrame:NSMakeRect(74, barY, 30, 28)];
-        [btnRel setBezelStyle:NSBezelStyleRounded];
-        [btnRel setTitle:@"R"]; [btnRel setTarget:g_target]; [btnRel setAction:@selector(onReload:)];
-        [btnRel setAutoresizingMask:NSViewMinYMargin];
-        [root addSubview:btnRel];
-
-        g_url_field = [[NSTextField alloc] initWithFrame:NSMakeRect(112, barY + 2, width - 208, 24)];
-        [g_url_field setFont:[NSFont systemFontOfSize:13]];
-        [g_url_field setStringValue:@"about:home"];
-        [g_url_field setTarget:g_target];
-        [g_url_field setAction:@selector(onGo:)];
-        [g_url_field setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
-        [root addSubview:g_url_field];
-
-        NSButton* btnGo = [[NSButton alloc] initWithFrame:NSMakeRect(width - 90, barY, 44, 28)];
-        [btnGo setBezelStyle:NSBezelStyleRounded];
-        [btnGo setTitle:@"Go"]; [btnGo setTarget:g_target]; [btnGo setAction:@selector(onGo:)];
-        [btnGo setAutoresizingMask:NSViewMinXMargin | NSViewMinYMargin];
-        [root addSubview:btnGo];
-
-        NSButton* btnTab = [[NSButton alloc] initWithFrame:NSMakeRect(width - 42, barY, 32, 28)];
-        [btnTab setBezelStyle:NSBezelStyleRounded];
-        [btnTab setTitle:@"+"]; [btnTab setTarget:g_target]; [btnTab setAction:@selector(onNewTab:)];
-        [btnTab setAutoresizingMask:NSViewMinXMargin | NSViewMinYMargin];
-        [root addSubview:btnTab];
-
         g_browser_view = [[BloodBrowserView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
         [g_browser_view setWantsLayer:YES];
         [g_browser_view setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-        [root addSubview:g_browser_view];
+        [g_main_window setContentView:g_browser_view];
+
+        g_url_field = [[NSTextField alloc] initWithFrame:NSMakeRect(190, 46, width - 310, 22)];
+        [g_url_field setBordered:NO];
+        [g_url_field setDrawsBackground:YES];
+        [g_url_field setBackgroundColor:[NSColor colorWithRed:0.945 green:0.961 blue:0.976 alpha:1.0]];
+        [g_url_field setFocusRingType:NSFocusRingTypeNone];
+        [g_url_field setFont:[NSFont systemFontOfSize:13]];
+        [g_url_field setStringValue:@"about:home"];
+        [g_url_field setTarget:g_target];
+        [g_url_field setAction:@selector(onUrlSubmit:)];
+        [g_browser_view addSubview:g_url_field];
 
         [g_main_window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
@@ -205,6 +172,88 @@ void blood_window_set_url(BloodWindowHandle win, const uint8_t* url_utf8, size_t
             NSString* s = [[NSString alloc] initWithBytes:url_utf8 length:len encoding:NSUTF8StringEncoding];
             if (s) [g_url_field setStringValue:s];
         }
+    }
+}
+
+void blood_omnibox_set_rect(BloodWindowHandle win, int32_t x, int32_t y, int32_t w, int32_t h) {
+    (void)win;
+    @autoreleasepool {
+        if (g_url_field && w > 20 && h > 10) {
+            [g_url_field setFrame:NSMakeRect(x, y, w, h)];
+        }
+    }
+}
+
+void blood_omnibox_set_theme(BloodWindowHandle win, bool dark) {
+    (void)win;
+    @autoreleasepool {
+        if (!g_url_field) return;
+        if (dark) {
+            [g_url_field setBackgroundColor:[NSColor colorWithRed:0.118 green:0.161 blue:0.231 alpha:1.0]];
+            [g_url_field setTextColor:[NSColor colorWithRed:0.945 green:0.961 blue:0.976 alpha:1.0]];
+        } else {
+            [g_url_field setBackgroundColor:[NSColor colorWithRed:0.945 green:0.961 blue:0.976 alpha:1.0]];
+            [g_url_field setTextColor:[NSColor colorWithRed:0.059 green:0.090 blue:0.165 alpha:1.0]];
+        }
+    }
+}
+
+void blood_omnibox_focus(BloodWindowHandle win) {
+    (void)win;
+    @autoreleasepool {
+        if (g_main_window && g_url_field) {
+            [g_main_window makeFirstResponder:g_url_field];
+        }
+    }
+}
+
+void blood_copy_to_clipboard(const uint8_t* utf8, size_t len) {
+    if (!utf8 || len == 0) return;
+    @autoreleasepool {
+        NSString* s = [[NSString alloc] initWithBytes:utf8 length:len encoding:NSUTF8StringEncoding];
+        if (s) {
+            NSPasteboard* pb = [NSPasteboard generalPasteboard];
+            [pb clearContents];
+            [pb setString:s forType:NSPasteboardTypeString];
+        }
+    }
+}
+
+int32_t blood_show_context_menu(BloodWindowHandle win, float x, float y, bool has_link, bool can_back, bool can_fwd) {
+    (void)win;
+    if (!g_browser_view) return 0;
+    @autoreleasepool {
+        BloodMenuHelper* helper = [[BloodMenuHelper alloc] init];
+        helper.chosen = 0;
+        NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Context"];
+        [menu setAutoenablesItems:NO];
+
+        NSMenuItem* mBack = [[NSMenuItem alloc] initWithTitle:@"Back" action:@selector(pick:) keyEquivalent:@""];
+        [mBack setTag:1]; [mBack setTarget:helper]; [mBack setEnabled:can_back]; [menu addItem:mBack];
+
+        NSMenuItem* mFwd = [[NSMenuItem alloc] initWithTitle:@"Forward" action:@selector(pick:) keyEquivalent:@""];
+        [mFwd setTag:2]; [mFwd setTarget:helper]; [mFwd setEnabled:can_fwd]; [menu addItem:mFwd];
+
+        NSMenuItem* mRel = [[NSMenuItem alloc] initWithTitle:@"Reload" action:@selector(pick:) keyEquivalent:@""];
+        [mRel setTag:3]; [mRel setTarget:helper]; [menu addItem:mRel];
+        [menu addItem:[NSMenuItem separatorItem]];
+
+        if (has_link) {
+            NSMenuItem* mTab = [[NSMenuItem alloc] initWithTitle:@"Open Link in New Tab" action:@selector(pick:) keyEquivalent:@""];
+            [mTab setTag:4]; [mTab setTarget:helper]; [menu addItem:mTab];
+
+            NSMenuItem* mCopy = [[NSMenuItem alloc] initWithTitle:@"Copy Link Address" action:@selector(pick:) keyEquivalent:@""];
+            [mCopy setTag:5]; [mCopy setTarget:helper]; [menu addItem:mCopy];
+            [menu addItem:[NSMenuItem separatorItem]];
+        }
+        NSMenuItem* mSrc = [[NSMenuItem alloc] initWithTitle:@"View Page Source" action:@selector(pick:) keyEquivalent:@""];
+        [mSrc setTag:6]; [mSrc setTarget:helper]; [menu addItem:mSrc];
+
+        NSMenuItem* mSet = [[NSMenuItem alloc] initWithTitle:@"Settings" action:@selector(pick:) keyEquivalent:@""];
+        [mSet setTag:7]; [mSet setTarget:helper]; [menu addItem:mSet];
+
+        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(x, y) inView:g_browser_view];
+        return helper.chosen;
     }
 }
 
@@ -265,6 +314,67 @@ void blood_canvas_stroke_rect(BloodSurfaceHandle surf, float x, float y, float w
     }
 }
 
+void blood_canvas_draw_icon(BloodSurfaceHandle surf, int32_t kind, float x, float y, float size, uint8_t r, uint8_t g, uint8_t b) {
+    (void)surf;
+    if (!g_ctx) return;
+    CGContextSetRGBStrokeColor(g_ctx, r / 255.0, g / 255.0, b / 255.0, 1.0);
+    CGContextSetRGBFillColor(g_ctx, r / 255.0, g / 255.0, b / 255.0, 1.0);
+    CGContextSetLineWidth(g_ctx, 1.8);
+    CGContextSetLineCap(g_ctx, kCGLineCapRound);
+    CGContextSetLineJoin(g_ctx, kCGLineJoinRound);
+    CGFloat cx = x + size * 0.5;
+    CGFloat cy = y + size * 0.5;
+    CGFloat rad = size * 0.32;
+
+    if (kind == 0) {
+        CGContextMoveToPoint(g_ctx, cx + rad * 0.4, cy - rad);
+        CGContextAddLineToPoint(g_ctx, cx - rad * 0.6, cy);
+        CGContextAddLineToPoint(g_ctx, cx + rad * 0.4, cy + rad);
+        CGContextMoveToPoint(g_ctx, cx - rad * 0.6, cy);
+        CGContextAddLineToPoint(g_ctx, cx + rad, cy);
+        CGContextStrokePath(g_ctx);
+    } else if (kind == 1) {
+        CGContextMoveToPoint(g_ctx, cx - rad * 0.4, cy - rad);
+        CGContextAddLineToPoint(g_ctx, cx + rad * 0.6, cy);
+        CGContextAddLineToPoint(g_ctx, cx - rad * 0.4, cy + rad);
+        CGContextMoveToPoint(g_ctx, cx + rad * 0.6, cy);
+        CGContextAddLineToPoint(g_ctx, cx - rad, cy);
+        CGContextStrokePath(g_ctx);
+    } else if (kind == 2) {
+        CGContextAddArc(g_ctx, cx, cy, rad, 0.3, 5.4, 0);
+        CGContextStrokePath(g_ctx);
+    } else if (kind == 3) {
+        CGContextMoveToPoint(g_ctx, cx - rad, cy);
+        CGContextAddLineToPoint(g_ctx, cx, cy - rad);
+        CGContextAddLineToPoint(g_ctx, cx + rad, cy);
+        CGContextStrokePath(g_ctx);
+        CGContextStrokeRect(g_ctx, CGRectMake(cx - rad * 0.65, cy, rad * 1.3, rad * 0.9));
+    } else if (kind == 4) {
+        CGContextStrokeRect(g_ctx, CGRectMake(cx - rad * 0.7, cy - 1, rad * 1.4, rad));
+        CGContextAddArc(g_ctx, cx, cy - 1, rad * 0.45, M_PI, 0, 0);
+        CGContextStrokePath(g_ctx);
+    } else if (kind == 5 || kind == 6) {
+        CGContextMoveToPoint(g_ctx, cx, cy - rad);
+        CGContextAddLineToPoint(g_ctx, cx + rad * 0.7, cy + rad);
+        CGContextAddLineToPoint(g_ctx, cx - rad, cy - rad * 0.2);
+        CGContextAddLineToPoint(g_ctx, cx + rad, cy - rad * 0.2);
+        CGContextAddLineToPoint(g_ctx, cx - rad * 0.7, cy + rad);
+        CGContextClosePath(g_ctx);
+        if (kind == 6) CGContextFillPath(g_ctx); else CGContextStrokePath(g_ctx);
+    } else if (kind == 7) {
+        CGContextStrokeEllipseInRect(g_ctx, CGRectMake(cx - rad * 0.75, cy - rad * 0.75, rad * 1.5, rad * 1.5));
+        CGContextStrokeEllipseInRect(g_ctx, CGRectMake(cx - 2, cy - 2, 4, 4));
+    } else if (kind == 8) {
+        CGContextMoveToPoint(g_ctx, cx - rad, cy); CGContextAddLineToPoint(g_ctx, cx + rad, cy);
+        CGContextMoveToPoint(g_ctx, cx, cy - rad); CGContextAddLineToPoint(g_ctx, cx, cy + rad);
+        CGContextStrokePath(g_ctx);
+    } else if (kind == 9) {
+        CGContextMoveToPoint(g_ctx, cx - rad * 0.7, cy - rad * 0.7); CGContextAddLineToPoint(g_ctx, cx + rad * 0.7, cy + rad * 0.7);
+        CGContextMoveToPoint(g_ctx, cx + rad * 0.7, cy - rad * 0.7); CGContextAddLineToPoint(g_ctx, cx - rad * 0.7, cy + rad * 0.7);
+        CGContextStrokePath(g_ctx);
+    }
+}
+
 void blood_canvas_measure_text(const uint8_t* utf8, size_t len, float font_size, bool bold, float max_w, float* out_w, float* out_h) {
     if (!utf8 || len == 0) { if (out_w) *out_w = 0; if (out_h) *out_h = font_size * 1.3f; return; }
     @autoreleasepool {
@@ -292,9 +402,7 @@ void blood_canvas_draw_text(BloodSurfaceHandle surf, float x, float y, float w, 
             NSFontAttributeName: font,
             NSForegroundColorAttributeName: color
         }];
-        if (underline) {
-            attrs[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
-        }
+        if (underline) attrs[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
         NSGraphicsContext* prev = [NSGraphicsContext currentContext];
         NSGraphicsContext* nsgc = [NSGraphicsContext graphicsContextWithCGContext:g_ctx flipped:YES];
         [NSGraphicsContext setCurrentContext:nsgc];
