@@ -1,0 +1,159 @@
+namespace blood_browser
+
+pub struct TabState {
+    pub id: u64,
+    pub url: str,
+    pub title: str,
+    pub html_src: str,
+    pub scroll_y: f32,
+    pub back_stack: Vec<str>,
+    pub forward_stack: Vec<str>,
+    pub links: Vec<LinkHitbox>,
+}
+
+pub struct BrowserState {
+    pub tabs: Vec<TabState>,
+    pub active_tab: u64,
+    pub next_tab_id: u64,
+    pub bookmarks: Vec<str>,
+}
+
+pub fn BrowserState.new() -> BrowserState {
+    let tabs = Vec.new<TabState>()
+    tabs.push(TabState {
+        id: 1,
+        url: "about:home",
+        title: "BloodBrowser Home",
+        html_src: builtin_about_page("home"),
+        scroll_y: 0.0,
+        back_stack: Vec.new<str>(),
+        forward_stack: Vec.new<str>(),
+        links: Vec.new<LinkHitbox>(),
+    })
+    let bookmarks = Vec.new<str>()
+    bookmarks.push("about:home")
+    bookmarks.push("https://example.com")
+    bookmarks.push("https://blood-lang.org")
+    BrowserState {
+        tabs: tabs,
+        active_tab: 0,
+        next_tab_id: 2,
+        bookmarks: bookmarks,
+    }
+}
+
+pub fn BrowserState.new_tab(mut b: BrowserState, url: str) -> u64 {
+    let tid = b.next_tab_id
+    b.next_tab_id += 1
+    b.tabs.push(TabState {
+        id: tid,
+        url: url.clone(),
+        title: url.clone(),
+        html_src: builtin_about_page("home"),
+        scroll_y: 0.0,
+        back_stack: Vec.new<str>(),
+        forward_stack: Vec.new<str>(),
+        links: Vec.new<LinkHitbox>(),
+    })
+    b.active_tab = b.tabs.len() - 1
+    tid
+}
+
+pub fn BrowserState.navigate_with_html(mut b: BrowserState, raw_url: str, fetched_html: str) {
+    let idx = b.active_tab
+    let prev = b.tabs[idx].url.clone()
+    if !prev.is_empty() && prev != raw_url {
+        b.tabs[idx].back_stack.push(prev)
+        b.tabs[idx].forward_stack.clear()
+    }
+    b.tabs[idx].url = raw_url.clone()
+    b.tabs[idx].scroll_y = 0.0
+    b.tabs[idx].html_src = fetched_html.clone()
+}
+
+pub fn BrowserState.can_go_back(b: BrowserState) -> bool {
+    b.tabs[b.active_tab].back_stack.len() > 0
+}
+
+pub fn BrowserState.can_go_forward(b: BrowserState) -> bool {
+    b.tabs[b.active_tab].forward_stack.len() > 0
+}
+
+pub fn BrowserState.pop_back_url(mut b: BrowserState) -> Option<str> {
+    let idx = b.active_tab
+    if b.tabs[idx].back_stack.len() == 0 {
+        return .None
+    }
+    let target = (try b.tabs[idx].back_stack.pop()).ok() ?? ""
+    if target.is_empty() { return .None }
+    b.tabs[idx].forward_stack.push(b.tabs[idx].url.clone())
+    b.tabs[idx].url = target.clone()
+    b.tabs[idx].scroll_y = 0.0
+    .Some(target)
+}
+
+pub fn BrowserState.pop_forward_url(mut b: BrowserState) -> Option<str> {
+    let idx = b.active_tab
+    if b.tabs[idx].forward_stack.len() == 0 {
+        return .None
+    }
+    let target = (try b.tabs[idx].forward_stack.pop()).ok() ?? ""
+    if target.is_empty() { return .None }
+    b.tabs[idx].back_stack.push(b.tabs[idx].url.clone())
+    b.tabs[idx].url = target.clone()
+    b.tabs[idx].scroll_y = 0.0
+    .Some(target)
+}
+
+pub fn BrowserState.scroll_by(mut b: BrowserState, dy: f32) {
+    let idx = b.active_tab
+    let next = b.tabs[idx].scroll_y + dy
+    b.tabs[idx].scroll_y = if next < 0.0 { 0.0 } else { next }
+}
+
+pub fn BrowserState.hit_test_link(b: BrowserState, x: f32, y: f32) -> Option<str> {
+    let links = b.tabs[b.active_tab].links
+    let i = 0u64
+    while i < links.len() {
+        let r = links[i].rect
+        if x >= r.x && x <= (r.x + r.w) && y >= r.y && y <= (r.y + r.h) {
+            return .Some(links[i].href.clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn BrowserState.render_active_tab(mut b: BrowserState, width: u32, height: u32) -> Vec<u8> {
+    let idx = b.active_tab
+    let dom = parse_html(b.tabs[idx].html_src.clone())
+    let title = dom.extract_all_tag_text("title").trim()
+    if !title.is_empty() {
+        b.tabs[idx].title = title
+    }
+    let css_text = dom.extract_all_tag_text("style")
+    let scripts = dom.extract_all_tag_text("script")
+    if !scripts.is_empty() {
+        let _ = eval_dom_scripts(mut dom, scripts)
+    }
+    let rules = parse_css(css_text)
+    let styles = compute_styles(dom, rules)
+    let dl = build_display_list(dom, styles, width, height, b.tabs[idx].scroll_y)
+    b.tabs[idx].links = dl.links.clone()
+    rasterize_display_list(dl, width, height)
+}
+
+test "browser state navigation history and hit testing" {
+    let b = BrowserState.new()
+    assert !b.can_go_back()
+    b.navigate_with_html("https://example.com", "<html><head><title>Ex</title></head><body><a href=\"https://iana.org\">More</a></body></html>")
+    assert b.can_go_back()
+    let fb = b.render_active_tab(400, 300)
+    assert fb.len() == (400 * 300 * 4)
+    assert b.tabs[0].title == "Ex"
+    assert b.tabs[0].links.len() == 1
+    let r = b.tabs[0].links[0].rect
+    assert b.hit_test_link(r.x + 2.0, r.y + 2.0) == .Some("https://iana.org")
+    assert b.pop_back_url() == .Some("about:home")
+    assert b.can_go_forward()
+}

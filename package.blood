@@ -7,11 +7,13 @@ Package {
             "blood_shim_init",
             "blood_window_create",
             "blood_window_set_title",
+            "blood_window_set_url",
             "blood_surface_create",
             "blood_surface_resize",
             "blood_surface_present_rgba",
             "blood_surface_destroy",
-            "blood_run_event_loop"
+            "blood_poll_event",
+            "blood_http_fetch"
         ]
         macos: Link {
             c_sources: ["shim/mac/blood_mac_shim.m"]
@@ -22,7 +24,7 @@ Package {
         windows: Link {
             c_sources: ["shim/win/blood_win_shim.c"]
             include_dirs: ["shim"]
-            libs: ["user32", "gdi32"]
+            libs: ["user32", "gdi32", "winhttp"]
         }
     }
 }

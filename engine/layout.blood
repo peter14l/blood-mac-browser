@@ -8,6 +8,11 @@ pub struct Rect {
     pub h: f32,
 }
 
+pub struct LinkHitbox {
+    pub rect: Rect,
+    pub href: str,
+}
+
 pub enum DisplayCmd {
     FillRect { rect: Rect, color: Color },
     DrawText { x: f32, y: f32, text: str, color: Color, scale: u32 },
@@ -15,6 +20,7 @@ pub enum DisplayCmd {
 
 pub struct DisplayList {
     pub cmds: Vec<DisplayCmd>,
+    pub links: Vec<LinkHitbox>,
 }
 
 fn layout_node(
@@ -24,6 +30,8 @@ fn layout_node(
     x: f32,
     y: f32,
     avail_w: f32,
+    inherit_color: Color,
+    inherit_href: str,
     mut dl: DisplayList,
 ) -> f32 {
     let cur_y = y
@@ -42,13 +50,24 @@ fn layout_node(
             end = txt.floor_char_boundary(end)
             if end <= idx { break }
             let line = txt[idx..end].clone()
+            let line_w = line.len().to_f32() * char_w
             dl.cmds.push(DisplayCmd.DrawText {
                 x: x,
                 y: cur_y,
                 text: line,
-                color: Color { r: 24, g: 24, b: 27, a: 255 },
+                color: inherit_color,
                 scale: scale,
             })
+            if !inherit_href.is_empty() {
+                dl.cmds.push(DisplayCmd.FillRect {
+                    rect: Rect { x: x, y: cur_y + 15.0, w: line_w, h: 1.5 },
+                    color: inherit_color,
+                })
+                dl.links.push(LinkHitbox {
+                    rect: Rect { x: x, y: cur_y, w: line_w, h: line_h },
+                    href: inherit_href.clone(),
+                })
+            }
             cur_y += line_h
             idx = end
         }
@@ -58,6 +77,13 @@ fn layout_node(
     let st = styles[node_id]
     if node.kind == .Element && st.display == .None {
         return cur_y
+    }
+
+    let href = inherit_href.clone()
+    if node.kind == .Element && node.tag == "a" {
+        if dom.get_attr(node_id, "href") is .Some(h) {
+            href = h
+        }
     }
 
     let box_x = x + st.margin_left
@@ -71,6 +97,14 @@ fn layout_node(
         box_w
     }
 
+    if node.kind == .Element && node.tag == "hr" {
+        dl.cmds.push(DisplayCmd.FillRect {
+            rect: Rect { x: box_x, y: box_y + 4.0, w: box_w, h: 1.5 },
+            color: Color { r: 203, g: 213, b: 225, a: 255 },
+        })
+        return box_y + 10.0 + st.margin_bottom
+    }
+
     let bg_cmd_idx = dl.cmds.len()
     if st.background.a > 0 {
         dl.cmds.push(DisplayCmd.FillRect {
@@ -79,11 +113,26 @@ fn layout_node(
         })
     }
 
-    let c = 0u64
-    while c < node.children.len() {
-        let cid = node.children[c]
-        cur_y = layout_node(dom, styles, cid, content_x, cur_y, content_w, mut dl)
-        c += 1
+    if st.display == .Flex && node.children.len() > 0 {
+        let count = node.children.len().to_f32()
+        let child_w = content_w / count
+        let max_y = cur_y
+        let c = 0u64
+        while c < node.children.len() {
+            let cid = node.children[c]
+            let cx = content_x + (c.to_f32() * child_w)
+            let end_y = layout_node(dom, styles, cid, cx, cur_y, child_w, st.color, href.clone(), mut dl)
+            if end_y > max_y { max_y = end_y }
+            c += 1
+        }
+        cur_y = max_y
+    } else {
+        let c = 0u64
+        while c < node.children.len() {
+            let cid = node.children[c]
+            cur_y = layout_node(dom, styles, cid, content_x, cur_y, content_w, st.color, href.clone(), mut dl)
+            c += 1
+        }
     }
 
     let total_h = (cur_y + st.padding_bottom) - box_y
@@ -97,23 +146,15 @@ fn layout_node(
     box_y + total_h + st.margin_bottom
 }
 
-pub fn build_display_list(dom: DomArena, styles: Vec<ComputedStyle>, viewport_w: u32, viewport_h: u32) -> DisplayList {
-    let dl = DisplayList { cmds: Vec.new<DisplayCmd>() }
+pub fn build_display_list(dom: DomArena, styles: Vec<ComputedStyle>, viewport_w: u32, viewport_h: u32, scroll_y: f32) -> DisplayList {
+    let dl = DisplayList { cmds: Vec.new<DisplayCmd>(), links: Vec.new<LinkHitbox>() }
     dl.cmds.push(DisplayCmd.FillRect {
         rect: Rect { x: 0.0, y: 0.0, w: viewport_w.to_f32(), h: viewport_h.to_f32() },
         color: Color { r: 250, g: 250, b: 252, a: 255 },
     })
-    let _end_y = layout_node(dom, styles, 0, 0.0, 0.0, viewport_w.to_f32(), mut dl)
+    let default_ink = Color { r: 24, g: 24, b: 27, a: 255 }
+    let _end_y = layout_node(dom, styles, 0, 0.0, 0.0 - scroll_y, viewport_w.to_f32(), default_ink, "", mut dl)
     dl
-}
-
-// 5x7 compact ASCII bitmap glyph rows (5 bits per row, 7 rows)
-fn glyph_row(ch: u8, row: u32) -> u8 {
-    // Minimal crisp 5x7 glyphs for printable ASCII; fallback box for unknown
-    if ch == 32 { return 0 }
-    if row == 0 || row == 6 { return 14 }
-    if row == 3 { return 14 }
-    17
 }
 
 pub fn rasterize_display_list(dl: DisplayList, width: u32, height: u32) -> Vec<u8> {
@@ -159,7 +200,7 @@ pub fn rasterize_display_list(dl: DisplayList, width: u32, height: u32) -> Vec<u
                     if gx + (5 * sc) >= 0 && gx < w_i {
                         let r = 0u32
                         while r < 7 {
-                            let bits = glyph_row(ch, r)
+                            let bits = font_glyph_row(ch, r)
                             let col = 0u32
                             while col < 5 {
                                 if ((bits >> (4u32 - col).to_u8()) & 1u8) != 0u8 {
@@ -197,11 +238,12 @@ pub fn rasterize_display_list(dl: DisplayList, width: u32, height: u32) -> Vec<u
     fb
 }
 
-test "layout and rasterize produces rgba buffer" {
-    let dom = parse_html("<body><h1>Blood</h1><p>Engine</p></body>")
+test "layout collects link hitboxes and rasterizes" {
+    let dom = parse_html("<body><h1>Blood</h1><a href=\"https://example.com\">Click</a></body>")
     let styles = compute_styles(dom, Vec.new<CssRule>())
-    let dl = build_display_list(dom, styles, 320, 200)
-    assert dl.cmds.len() >= 3
+    let dl = build_display_list(dom, styles, 320, 200, 0.0)
+    assert dl.links.len() == 1
+    assert dl.links[0].href == "https://example.com"
     let fb = rasterize_display_list(dl, 320, 200)
     assert fb.len() == (320 * 200 * 4)
 }

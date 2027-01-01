@@ -3,55 +3,137 @@ namespace blood_browser
 extern service Shim {
     fn init() -> i32 = "blood_shim_init"
     fn window_create(title: std.ffi.CStr, width: u32, height: u32) -> u64 = "blood_window_create"
-    fn window_set_title(win: u64, title: std.ffi.CStr) = "blood_window_set_title"
+    fn window_set_title(win: u64, title: [u8]) = "blood_window_set_title"
+    fn window_set_url(win: u64, url: [u8]) = "blood_window_set_url"
     fn surface_create(win: u64, tab_id: u64) -> u64 = "blood_surface_create"
     fn surface_resize(surf: u64, width: u32, height: u32, scale: f32) = "blood_surface_resize"
     fn surface_present_rgba(surf: u64, rgba: [u8], width: u32, height: u32) = "blood_surface_present_rgba"
     fn surface_destroy(surf: u64) = "blood_surface_destroy"
-    fn run_event_loop() = "blood_run_event_loop"
+    fn poll_event(
+        mut url_buf: [u8],
+        mut url_len: std.ffi.CSize,
+        mut x: f32,
+        mut y: f32,
+        mut w: u32,
+        mut h: u32
+    ) -> i32 = "blood_poll_event"
+    fn http_fetch(
+        url: [u8],
+        mut out_buf: [u8],
+        mut out_len: std.ffi.CSize
+    ) -> i32 = "blood_http_fetch"
 }
 
 pub fn default_window_title() -> str {
     "BloodBrowser (0.1.0)"
 }
 
-pub fn render_url_to_rgba(raw_url: str, width: u32, height: u32) -> Vec<u8> {
-    let url = parse_url(raw_url)
-    let html_src = if url.scheme == "about" {
-        builtin_about_page(url.host.clone())
-    } else {
-        builtin_about_page("home")
+fn fetch_html_for_url(raw_url: str) -> str needs { Shim } {
+    let parsed = parse_url(raw_url)
+    if parsed.scheme == "about" {
+        return builtin_about_page(parsed.host.clone())
     }
-    let dom = parse_html(html_src)
-    let css_text = "h1 { color: #dc2626; } .sub { color: #4b5563; }"
-    let rules = parse_css(css_text)
-    let styles = compute_styles(dom, rules)
-    let dl = build_display_list(dom, styles, width, height)
-    rasterize_display_list(dl, width, height)
+    let normalized = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+        raw_url.clone()
+    } else {
+        "https://${raw_url}"
+    }
+    let url_bytes = std.bytes.of_str(normalized.clone())
+    let buf = Vec.filled<u8>(524288u64, 0u8)
+    let got_len = std.ffi.CSize.from_u64(0u64)
+    let rc = Shim.http_fetch(url_bytes.view_of(), mut buf.items.slice_mut(0u64, buf.len()), mut got_len)
+    let n = got_len.to_u64()
+    if rc == 0 && n > 0 {
+        let sliced = buf.slice(0u64, n)
+        if (try std.text.from_utf8(sliced)) is .Ok(txt) {
+            return txt
+        }
+    }
+    "<html><body><h1>NETWORK ERROR</h1><p>COULD NOT LOAD ${normalized}</p><p><a href=\"about:home\">RETURN HOME</a></p></body></html>"
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("Starting BloodBrowser...\n")?
     let w = 1024u32
     let h = 680u32
-    let rgba = render_url_to_rgba("about:home", w, h)
+    let browser = BrowserState.new()
 
     provide { blood_browser.Shim } {
         let _rc = Shim.init()
         let win = Shim.window_create(c"BloodBrowser (0.1.0)", w, h)
         let surf = Shim.surface_create(win, 1)
         Shim.surface_resize(surf, w, h, 1.0)
-        Shim.surface_present_rgba(surf, rgba.view_of(), w, h)
-        Shim.run_event_loop()
+
+        let fb = browser.render_active_tab(w, h)
+        Shim.surface_present_rgba(surf, fb.view_of(), w, h)
+
+        let url_buf = Vec.filled<u8>(2048u64, 0u8)
+        let url_len = std.ffi.CSize.from_u64(0u64)
+        let ev_x = 0.0f32
+        let ev_y = 0.0f32
+        let ev_w = w
+        let ev_h = h
+
+        while true {
+            let kind = Shim.poll_event(mut url_buf.items.slice_mut(0u64, url_buf.len()), mut url_len, mut ev_x, mut ev_y, mut ev_w, mut ev_h)
+            if kind == 1 { break }
+            let dirty = false
+            if kind == 2 {
+                let n = url_len.to_u64()
+                let u_slice = url_buf.slice(0u64, n)
+                if (try std.text.from_utf8(u_slice)) is .Ok(new_url) {
+                    let html = fetch_html_for_url(new_url.clone())
+                    browser.navigate_with_html(new_url, html)
+                    dirty = true
+                }
+            } else if kind == 3 {
+                if browser.pop_back_url() is .Some(prev_url) {
+                    let html = fetch_html_for_url(prev_url.clone())
+                    browser.tabs[browser.active_tab].html_src = html
+                    dirty = true
+                }
+            } else if kind == 4 {
+                if browser.pop_forward_url() is .Some(fwd_url) {
+                    let html = fetch_html_for_url(fwd_url.clone())
+                    browser.tabs[browser.active_tab].html_src = html
+                    dirty = true
+                }
+            } else if kind == 5 {
+                let cur_url = browser.tabs[browser.active_tab].url.clone()
+                browser.tabs[browser.active_tab].html_src = fetch_html_for_url(cur_url)
+                dirty = true
+            } else if kind == 6 {
+                let _tid = browser.new_tab("about:home")
+                dirty = true
+            } else if kind == 7 {
+                if browser.hit_test_link(ev_x, ev_y) is .Some(href) {
+                    let html = fetch_html_for_url(href.clone())
+                    browser.navigate_with_html(href, html)
+                    dirty = true
+                }
+            } else if kind == 8 {
+                browser.scroll_by(ev_y)
+                dirty = true
+            } else if kind == 9 {
+                w = ev_w
+                h = ev_h
+                Shim.surface_resize(surf, w, h, 1.0)
+                dirty = true
+            }
+
+            if dirty {
+                let next_fb = browser.render_active_tab(w, h)
+                Shim.surface_present_rgba(surf, next_fb.view_of(), w, h)
+                let cur_u = std.bytes.of_str(browser.tabs[browser.active_tab].url.clone())
+                Shim.window_set_url(win, cur_u.view_of())
+                let cur_t = std.bytes.of_str(browser.tabs[browser.active_tab].title.clone())
+                Shim.window_set_title(win, cur_t.view_of())
+            }
+        }
         Shim.surface_destroy(surf)
     }
 }
 
 test "default title" {
     assert default_window_title() == "BloodBrowser (0.1.0)"
-}
-
-test "end to end about:home render pipeline" {
-    let fb = render_url_to_rgba("about:home", 320, 200)
-    assert fb.len() == (320 * 200 * 4)
 }

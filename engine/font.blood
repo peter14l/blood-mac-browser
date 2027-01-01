@@ -1,0 +1,127 @@
+namespace blood_browser
+
+// Crisp 5x7 ASCII bitmap font (5 bits per row, MSB=col0 .. LSB=col4, 7 rows).
+pub fn font_glyph_row(ch: u8, row: u32) -> u8 {
+    if ch == 32 { return 0 }
+    // Digits 0-9 (48..57)
+    if ch == 48 {
+        if row == 0 || row == 6 { return 14 }
+        if row == 2 { return 19 }
+        if row == 3 { return 21 }
+        if row == 4 { return 25 }
+        return 17
+    }
+    if ch == 49 {
+        if row == 0 { return 4 }
+        if row == 1 { return 12 }
+        if row == 6 { return 14 }
+        return 4
+    }
+    if ch == 50 {
+        if row == 0 { return 14 }
+        if row == 1 { return 17 }
+        if row == 2 { return 1 }
+        if row == 3 { return 6 }
+        if row == 4 { return 8 }
+        if row == 5 { return 16 }
+        return 31
+    }
+    if ch == 51 {
+        if row == 0 || row == 6 { return 30 }
+        if row == 3 { return 12 }
+        return 1
+    }
+    if ch == 52 {
+        if row == 0 { return 2 }
+        if row == 1 { return 6 }
+        if row == 2 { return 10 }
+        if row == 3 { return 18 }
+        if row == 4 { return 31 }
+        return 2
+    }
+    if ch == 53 {
+        if row == 0 { return 31 }
+        if row == 1 { return 16 }
+        if row == 2 { return 30 }
+        if row == 6 { return 30 }
+        if row == 5 { return 17 }
+        return 1
+    }
+    if ch == 54 {
+        if row == 0 { return 14 }
+        if row == 1 { return 16 }
+        if row == 2 { return 16 }
+        if row == 3 { return 30 }
+        if row == 6 { return 14 }
+        return 17
+    }
+    if ch == 55 {
+        if row == 0 { return 31 }
+        if row == 1 { return 1 }
+        if row == 2 { return 2 }
+        if row == 3 { return 4 }
+        return 8
+    }
+    if ch == 56 {
+        if row == 0 || row == 3 || row == 6 { return 14 }
+        return 17
+    }
+    if ch == 57 {
+        if row == 0 { return 14 }
+        if row == 3 { return 15 }
+        if row == 6 { return 14 }
+        if row >= 4 { return 1 }
+        return 17
+    }
+    // Punctuation
+    if ch == 46 { if row == 6 { return 4 }; return 0 } // '.'
+    if ch == 44 { if row == 5 { return 4 }; if row == 6 { return 8 }; return 0 } // ','
+    if ch == 58 { if row == 2 || row == 5 { return 4 }; return 0 } // ':'
+    if ch == 59 { if row == 2 || row == 5 { return 4 }; if row == 6 { return 8 }; return 0 } // ';'
+    if ch == 33 { if row <= 4 { return 4 }; if row == 6 { return 4 }; return 0 } // '!'
+    if ch == 63 { if row == 0 { return 14 }; if row == 1 { return 17 }; if row == 2 { return 2 }; if row == 3 || row == 4 { return 4 }; if row == 6 { return 4 }; return 0 } // '?'
+    if ch == 45 { if row == 3 { return 14 }; return 0 } // '-'
+    if ch == 95 { if row == 6 { return 31 }; return 0 } // '_'
+    if ch == 47 { if row == 0 { return 1 }; if row == 1 { return 2 }; if row == 2 || row == 3 { return 4 }; if row == 4 { return 8 }; if row == 5 { return 16 }; return 0 } // '/'
+    if ch == 40 { if row == 0 || row == 6 { return 2 }; if row == 1 || row == 5 { return 4 }; return 8 } // '('
+    if ch == 41 { if row == 0 || row == 6 { return 8 }; if row == 1 || row == 5 { return 4 }; return 2 } // ')'
+    if ch == 38 { if row == 0 { return 12 }; if row == 1 { return 18 }; if row == 2 { return 12 }; if row == 3 { return 18 }; if row == 4 || row == 5 { return 20 }; return 13 } // '&'
+
+    // Fold lowercase a-z (97..122) to uppercase A-Z (65..90) for compact 5x7 legibility
+    let u = if ch >= 97 && ch <= 122 { ch - 32 } else { ch }
+    if u == 65 { if row == 0 { return 14 }; if row == 3 { return 31 }; return 17 } // A
+    if u == 66 { if row == 0 || row == 3 || row == 6 { return 30 }; return 17 } // B
+    if u == 67 { if row == 0 || row == 6 { return 14 }; return 16 } // C
+    if u == 68 { if row == 0 || row == 6 { return 28 }; return 18 } // D
+    if u == 69 { if row == 0 || row == 6 { return 31 }; if row == 3 { return 30 }; return 16 } // E
+    if u == 70 { if row == 0 { return 31 }; if row == 3 { return 30 }; return 16 } // F
+    if u == 71 { if row == 0 || row == 6 { return 14 }; if row == 3 { return 23 }; if row >= 4 { return 17 }; return 16 } // G
+    if u == 72 { if row == 3 { return 31 }; return 17 } // H
+    if u == 73 { if row == 0 || row == 6 { return 14 }; return 4 } // I
+    if u == 74 { if row == 0 { return 7 }; if row == 6 { return 12 }; if row == 5 { return 18 }; return 2 } // J
+    if u == 75 { if row == 0 || row == 6 { return 17 }; if row == 1 || row == 5 { return 18 }; if row == 2 || row == 4 { return 20 }; return 24 } // K
+    if u == 76 { if row == 6 { return 31 }; return 16 } // L
+    if u == 77 { if row == 1 { return 27 }; if row == 2 { return 21 }; return 17 } // M
+    if u == 78 { if row == 1 { return 25 }; if row == 2 { return 21 }; if row == 3 { return 19 }; return 17 } // N
+    if u == 79 { if row == 0 || row == 6 { return 14 }; return 17 } // O
+    if u == 80 { if row == 0 || row == 3 { return 30 }; if row < 3 { return 17 }; return 16 } // P
+    if u == 81 { if row == 0 { return 14 }; if row == 4 { return 21 }; if row == 5 { return 18 }; if row == 6 { return 13 }; return 17 } // Q
+    if u == 82 { if row == 0 || row == 3 { return 30 }; if row == 4 { return 20 }; if row == 5 { return 18 }; return 17 } // R
+    if u == 83 { if row == 0 || row == 3 || row == 6 { return 14 }; if row < 3 { return 16 }; return 1 } // S
+    if u == 84 { if row == 0 { return 31 }; return 4 } // T
+    if u == 85 { if row == 6 { return 14 }; return 17 } // U
+    if u == 86 { if row == 5 { return 10 }; if row == 6 { return 4 }; return 17 } // V
+    if u == 87 { if row == 4 || row == 5 { return 21 }; if row == 6 { return 10 }; return 17 } // W
+    if u == 88 { if row == 2 || row == 4 { return 10 }; if row == 3 { return 4 }; return 17 } // X
+    if u == 89 { if row == 2 { return 10 }; if row >= 3 { return 4 }; return 17 } // Y
+    if u == 90 { if row == 0 || row == 6 { return 31 }; if row == 1 { return 2 }; if row == 2 { return 4 }; if row == 3 { return 8 }; if row == 4 { return 16 }; return 16 } // Z
+    // Fallback small dot/dash
+    if row == 3 { return 14 }
+    0
+}
+
+test "font glyphs distinct for A and space" {
+    assert font_glyph_row(32, 0) == 0
+    assert font_glyph_row(65, 0) == 14
+    assert font_glyph_row(65, 3) == 31
+}

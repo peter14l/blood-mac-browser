@@ -53,7 +53,7 @@ pub fn builtin_about_page(target: str) -> str {
     if target == "blank" {
         return "<html><body></body></html>"
     }
-    "<html><head><title>BloodBrowser</title><style>h1 { color: #dc2626; } .sub { color: #4b5563; }</style></head><body><h1>BloodBrowser 0.1</h1><p class=\"sub\">Pure Blood HTML/CSS/Layout/JS Engine on macOS &amp; Windows.</p><p>Minimal storage footprint. Native Metal / Win32 shell.</p></body></html>"
+    "<html><head><title>BloodBrowser Home</title><style>h1 { color: #dc2626; } .sub { color: #4b5563; }</style></head><body><h1>BLOOD BROWSER 0.1</h1><p class=\"sub\">LIGHTWEIGHT PURE-BLOOD ENGINE ON MACOS AND WINDOWS</p><hr><p id=\"js-status\">LOADING JS...</p><p>BOOKMARKS:</p><p><a href=\"https://example.com\">HTTPS://EXAMPLE.COM</a></p><p><a href=\"https://blood-lang.org\">HTTPS://BLOOD-LANG.ORG</a></p><script>document.getElementById(\"js-status\").innerText = \"BLOODJS ENGINE READY\";</script></body></html>"
 }
 
 test "http request and response parser" {

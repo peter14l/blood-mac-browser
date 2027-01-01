@@ -181,6 +181,48 @@ pub fn eval_simple_js(src: str) -> Vec<str> {
     vm.logs
 }
 
+pub fn eval_dom_scripts(mut dom: DomArena, script_src: str) -> Vec<str> {
+    let vm = JsVm.new()
+    let lines = script_src.split(";")
+    let i = 0u64
+    while i < lines.len() {
+        let stmt = lines[i].trim()
+        if stmt.starts_with("document.getElementById(") {
+            // Support document.getElementById("id").innerText = "text"
+            if (try stmt.find(".innerText")) is .Ok(it_idx) {
+                let id_part = stmt[24..it_idx].trim()
+                let clean_id = id_part.replace(")", "").replace("\"", "").replace("'", "").trim()
+                if (try stmt.find("=")) is .Ok(eq_idx) {
+                    let rhs = stmt[(eq_idx + 1)..stmt.len()].trim()
+                    let val = rhs.replace("\"", "").replace("'", "").trim()
+                    let _ = dom.set_text_by_id(clean_id, val)
+                }
+            }
+        } else if !stmt.is_empty() {
+            let sub = eval_simple_js(stmt)
+            let j = 0u64
+            while j < sub.len() {
+                vm.logs.push(sub[j].clone())
+                j += 1
+            }
+        }
+        i += 1
+    }
+    vm.logs
+}
+
+test "js dom script updates element text" {
+    let dom = parse_html("<body><p id=\"msg\">Before</p></body>")
+    let _logs = eval_dom_scripts(mut dom, "document.getElementById(\"msg\").innerText = \"Updated by BloodJS\";")
+    let tid = dom.find_by_id("msg")
+    assert tid.is_some()
+    if tid is .Some(id) {
+        let out = ""
+        dom.collect_text(id, mut out)
+        assert out == "Updated by BloodJS"
+    }
+}
+
 test "js vm arithmetic and console log" {
     let logs = eval_simple_js("let x = 42; console.log(x); console.log(\"blood-js\");")
     assert logs.len() == 2

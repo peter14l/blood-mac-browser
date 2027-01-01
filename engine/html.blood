@@ -110,6 +110,29 @@ pub fn DomArena.collect_text(a: DomArena, node_id: u64, mut out: str) {
         }
     }
 
+    pub fn DomArena.extract_all_tag_text(a: DomArena, tag: str) -> str {
+        let target = std.text.ascii_lower_str(tag)
+        let out = ""
+        let i = 0u64
+        while i < a.nodes.len() {
+            if a.nodes[i].kind == .Element && a.nodes[i].tag == target {
+                a.collect_text(i, mut out)
+                out.push("\n")
+            }
+            i += 1
+        }
+        out
+    }
+
+    pub fn DomArena.set_text_by_id(mut a: DomArena, target_id: str, new_text: str) -> bool {
+        if a.find_by_id(target_id) is .Some(nid) {
+            a.nodes[nid].children.clear()
+            let _ = a.add_text(nid, new_text)
+            return true
+        }
+        false
+    }
+
 fn is_void_tag(tag: str) -> bool {
     tag == "br" || tag == "hr" || tag == "img" || tag == "input" || tag == "meta" || tag == "link"
 }
@@ -215,7 +238,14 @@ pub fn parse_html(input: str) -> DomArena {
                 i += 1
             }
             let raw_text = input[start..i].clone()
-            let trimmed = raw_text.trim()
+            let decoded = raw_text
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&nbsp;", " ")
+            let trimmed = decoded.trim()
             if !trimmed.is_empty() {
                 let parent_id = stack[stack.len() - 1]
                 let _ = arena.add_text(parent_id, trimmed)
