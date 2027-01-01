@@ -322,65 +322,29 @@ void blood_canvas_stroke_rect(BloodSurfaceHandle surf, float x, float y, float w
 void blood_canvas_draw_icon(BloodSurfaceHandle surf, int32_t kind, float x, float y, float size, uint8_t r, uint8_t g, uint8_t b) {
     (void)surf;
     if (!g_mem_dc) return;
-    HPEN pen = CreatePen(PS_SOLID, 2, RGB(r, g, b));
-    HGDIOBJ op = SelectObject(g_mem_dc, pen);
-    HGDIOBJ ob = SelectObject(g_mem_dc, GetStockObject(NULL_BRUSH));
-    int cx = (int)(x + size * 0.5f);
-    int cy = (int)(y + size * 0.5f);
-    int rad = (int)(size * 0.35f);
+    wchar_t glyph = 0xE710;
+    if (kind == 0) glyph = 0xE72B;      // Back
+    else if (kind == 1) glyph = 0xE72A; // Forward
+    else if (kind == 2) glyph = 0xE72C; // Refresh
+    else if (kind == 3) glyph = 0xE80F; // Home
+    else if (kind == 4) glyph = 0xE72E; // Lock
+    else if (kind == 5) glyph = 0xE734; // Star
+    else if (kind == 6) glyph = 0xE735; // StarFilled
+    else if (kind == 7) glyph = 0xE713; // Settings
+    else if (kind == 8) glyph = 0xE710; // Add/Plus
+    else if (kind == 9) glyph = 0xE8BB; // Close
 
-    if (kind == 0) { // Back arrow
-        POINT pts[3] = { {cx + rad/2, cy - rad}, {cx - rad/2, cy}, {cx + rad/2, cy + rad} };
-        Polyline(g_mem_dc, pts, 3);
-        MoveToEx(g_mem_dc, cx - rad/2, cy, NULL);
-        LineTo(g_mem_dc, cx + rad, cy);
-    } else if (kind == 1) { // Forward arrow
-        POINT pts[3] = { {cx - rad/2, cy - rad}, {cx + rad/2, cy}, {cx - rad/2, cy + rad} };
-        Polyline(g_mem_dc, pts, 3);
-        MoveToEx(g_mem_dc, cx + rad/2, cy, NULL);
-        LineTo(g_mem_dc, cx - rad, cy);
-    } else if (kind == 2) { // Reload circular arrow
-        Arc(g_mem_dc, cx - rad, cy - rad, cx + rad, cy + rad, cx + rad, cy - 2, cx, cy - rad);
-        POINT tip[3] = { {cx + rad - 4, cy - 4}, {cx + rad, cy - 1}, {cx + rad + 2, cy - 5} };
-        Polyline(g_mem_dc, tip, 3);
-    } else if (kind == 3) { // Home
-        POINT roof[3] = { {cx - rad, cy}, {cx, cy - rad}, {cx + rad, cy} };
-        Polyline(g_mem_dc, roof, 3);
-        POINT box[4] = { {cx - rad + 2, cy}, {cx - rad + 2, cy + rad}, {cx + rad - 2, cy + rad}, {cx + rad - 2, cy} };
-        Polyline(g_mem_dc, box, 4);
-    } else if (kind == 4) { // Lock
-        Rectangle(g_mem_dc, cx - rad + 1, cy - 1, cx + rad - 1, cy + rad);
-        Arc(g_mem_dc, cx - rad/2 - 1, cy - rad, cx + rad/2 + 1, cy, cx + rad/2 + 1, cy - 1, cx - rad/2 - 1, cy - 1);
-    } else if (kind == 5 || kind == 6) { // Star (5=outline, 6=filled)
-        POINT st[5] = { {cx, cy - rad}, {cx + rad - 2, cy + rad - 1}, {cx - rad, cy - 1}, {cx + rad, cy - 1}, {cx - rad + 2, cy + rad - 1} };
-        if (kind == 6) {
-            HBRUSH sb = CreateSolidBrush(RGB(r, g, b));
-            SelectObject(g_mem_dc, sb);
-            Polygon(g_mem_dc, st, 5);
-            SelectObject(g_mem_dc, GetStockObject(NULL_BRUSH));
-            DeleteObject(sb);
-        } else {
-            Polygon(g_mem_dc, st, 5);
-        }
-    } else if (kind == 7) { // Settings Gear
-        Ellipse(g_mem_dc, cx - rad + 2, cy - rad + 2, cx + rad - 2, cy + rad - 2);
-        Ellipse(g_mem_dc, cx - 2, cy - 2, cx + 3, cy + 3);
-        MoveToEx(g_mem_dc, cx, cy - rad - 1, NULL); LineTo(g_mem_dc, cx, cy - rad + 2);
-        MoveToEx(g_mem_dc, cx, cy + rad - 2, NULL); LineTo(g_mem_dc, cx, cy + rad + 2);
-        MoveToEx(g_mem_dc, cx - rad - 1, cy, NULL); LineTo(g_mem_dc, cx - rad + 2, cy);
-        MoveToEx(g_mem_dc, cx + rad - 2, cy, NULL); LineTo(g_mem_dc, cx + rad + 2, cy);
-    } else if (kind == 8) { // Plus
-        MoveToEx(g_mem_dc, cx - rad, cy, NULL); LineTo(g_mem_dc, cx + rad + 1, cy);
-        MoveToEx(g_mem_dc, cx, cy - rad, NULL); LineTo(g_mem_dc, cx, cy + rad + 1);
-    } else if (kind == 9) { // Close X
-        int d = rad - 1;
-        MoveToEx(g_mem_dc, cx - d, cy - d, NULL); LineTo(g_mem_dc, cx + d + 1, cy + d + 1);
-        MoveToEx(g_mem_dc, cx + d, cy - d, NULL); LineTo(g_mem_dc, cx - d - 1, cy + d + 1);
-    }
-
-    SelectObject(g_mem_dc, ob);
-    SelectObject(g_mem_dc, op);
-    DeleteObject(pen);
+    int fh = -(int)(size * 0.78f);
+    HFONT icon_font = CreateFontW(fh, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, L"Segoe MDL2 Assets");
+    HGDIOBJ of = SelectObject(g_mem_dc, icon_font);
+    SetBkMode(g_mem_dc, TRANSPARENT);
+    SetTextColor(g_mem_dc, RGB(r, g, b));
+    RECT rc = { (LONG)x, (LONG)y, (LONG)(x + size), (LONG)(y + size) };
+    DrawTextW(g_mem_dc, &glyph, 1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(g_mem_dc, of);
+    DeleteObject(icon_font);
 }
 
 static HFONT make_gdi_font(float font_size, bool bold, bool underline) {

@@ -41,7 +41,7 @@ pub fn default_window_title() -> str {
 
 fn fetch_bytes_for_url(raw_url: str) -> Option<Vec<u8>> needs { Shim } {
     let url_bytes = std.bytes.of_str(raw_url)
-    let buf = Vec.filled<u8>(524288u64, 0u8)
+    let buf = Vec.filled<u8>(1048576u64, 0u8)
     let got_len = std.ffi.CSize.from_u64(0u64)
     let rc = Shim.http_fetch(url_bytes.view_of(), mut buf.items.slice_mut(0u64, buf.len()), mut got_len)
     let n = got_len.to_u64()

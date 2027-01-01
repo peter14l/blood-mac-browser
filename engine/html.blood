@@ -287,7 +287,7 @@ fn parse_attrs(raw: str) -> Vec<Attr> {
             }
         }
         if !name.is_empty() {
-            attrs.push(Attr { name: name, value: value })
+            attrs.push(Attr { name: name, value: decode_html_entities(value) })
         }
     }
     attrs

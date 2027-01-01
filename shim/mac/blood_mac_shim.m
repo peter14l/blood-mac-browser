@@ -317,61 +317,37 @@ void blood_canvas_stroke_rect(BloodSurfaceHandle surf, float x, float y, float w
 void blood_canvas_draw_icon(BloodSurfaceHandle surf, int32_t kind, float x, float y, float size, uint8_t r, uint8_t g, uint8_t b) {
     (void)surf;
     if (!g_ctx) return;
-    CGContextSetRGBStrokeColor(g_ctx, r / 255.0, g / 255.0, b / 255.0, 1.0);
-    CGContextSetRGBFillColor(g_ctx, r / 255.0, g / 255.0, b / 255.0, 1.0);
-    CGContextSetLineWidth(g_ctx, 1.8);
-    CGContextSetLineCap(g_ctx, kCGLineCapRound);
-    CGContextSetLineJoin(g_ctx, kCGLineJoinRound);
-    CGFloat cx = x + size * 0.5;
-    CGFloat cy = y + size * 0.5;
-    CGFloat rad = size * 0.32;
+    @autoreleasepool {
+        NSString* sym = @"plus";
+        if (kind == 0) sym = @"arrow.backward";
+        else if (kind == 1) sym = @"arrow.forward";
+        else if (kind == 2) sym = @"arrow.clockwise";
+        else if (kind == 3) sym = @"house";
+        else if (kind == 4) sym = @"lock.fill";
+        else if (kind == 5) sym = @"star";
+        else if (kind == 6) sym = @"star.fill";
+        else if (kind == 7) sym = @"gearshape";
+        else if (kind == 8) sym = @"plus";
+        else if (kind == 9) sym = @"xmark";
 
-    if (kind == 0) {
-        CGContextMoveToPoint(g_ctx, cx + rad * 0.4, cy - rad);
-        CGContextAddLineToPoint(g_ctx, cx - rad * 0.6, cy);
-        CGContextAddLineToPoint(g_ctx, cx + rad * 0.4, cy + rad);
-        CGContextMoveToPoint(g_ctx, cx - rad * 0.6, cy);
-        CGContextAddLineToPoint(g_ctx, cx + rad, cy);
-        CGContextStrokePath(g_ctx);
-    } else if (kind == 1) {
-        CGContextMoveToPoint(g_ctx, cx - rad * 0.4, cy - rad);
-        CGContextAddLineToPoint(g_ctx, cx + rad * 0.6, cy);
-        CGContextAddLineToPoint(g_ctx, cx - rad * 0.4, cy + rad);
-        CGContextMoveToPoint(g_ctx, cx + rad * 0.6, cy);
-        CGContextAddLineToPoint(g_ctx, cx - rad, cy);
-        CGContextStrokePath(g_ctx);
-    } else if (kind == 2) {
-        CGContextAddArc(g_ctx, cx, cy, rad, 0.3, 5.4, 0);
-        CGContextStrokePath(g_ctx);
-    } else if (kind == 3) {
-        CGContextMoveToPoint(g_ctx, cx - rad, cy);
-        CGContextAddLineToPoint(g_ctx, cx, cy - rad);
-        CGContextAddLineToPoint(g_ctx, cx + rad, cy);
-        CGContextStrokePath(g_ctx);
-        CGContextStrokeRect(g_ctx, CGRectMake(cx - rad * 0.65, cy, rad * 1.3, rad * 0.9));
-    } else if (kind == 4) {
-        CGContextStrokeRect(g_ctx, CGRectMake(cx - rad * 0.7, cy - 1, rad * 1.4, rad));
-        CGContextAddArc(g_ctx, cx, cy - 1, rad * 0.45, M_PI, 0, 0);
-        CGContextStrokePath(g_ctx);
-    } else if (kind == 5 || kind == 6) {
-        CGContextMoveToPoint(g_ctx, cx, cy - rad);
-        CGContextAddLineToPoint(g_ctx, cx + rad * 0.7, cy + rad);
-        CGContextAddLineToPoint(g_ctx, cx - rad, cy - rad * 0.2);
-        CGContextAddLineToPoint(g_ctx, cx + rad, cy - rad * 0.2);
-        CGContextAddLineToPoint(g_ctx, cx - rad * 0.7, cy + rad);
-        CGContextClosePath(g_ctx);
-        if (kind == 6) CGContextFillPath(g_ctx); else CGContextStrokePath(g_ctx);
-    } else if (kind == 7) {
-        CGContextStrokeEllipseInRect(g_ctx, CGRectMake(cx - rad * 0.75, cy - rad * 0.75, rad * 1.5, rad * 1.5));
-        CGContextStrokeEllipseInRect(g_ctx, CGRectMake(cx - 2, cy - 2, 4, 4));
-    } else if (kind == 8) {
-        CGContextMoveToPoint(g_ctx, cx - rad, cy); CGContextAddLineToPoint(g_ctx, cx + rad, cy);
-        CGContextMoveToPoint(g_ctx, cx, cy - rad); CGContextAddLineToPoint(g_ctx, cx, cy + rad);
-        CGContextStrokePath(g_ctx);
-    } else if (kind == 9) {
-        CGContextMoveToPoint(g_ctx, cx - rad * 0.7, cy - rad * 0.7); CGContextAddLineToPoint(g_ctx, cx + rad * 0.7, cy + rad * 0.7);
-        CGContextMoveToPoint(g_ctx, cx + rad * 0.7, cy - rad * 0.7); CGContextAddLineToPoint(g_ctx, cx - rad * 0.7, cy + rad * 0.7);
-        CGContextStrokePath(g_ctx);
+        NSImage* img = [NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil];
+        if (!img) return;
+        NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:(size * 0.65) weight:NSFontWeightMedium];
+        img = [img imageWithSymbolConfiguration:cfg];
+        NSColor* tint = [NSColor colorWithRed:r/255.0 green:g/255.0 blue:b/255.0 alpha:1.0];
+        NSImage* tinted = [NSImage imageWithSize:img.size flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+            [img drawInRect:dstRect];
+            [tint set];
+            NSRectFillUsingOperation(dstRect, NSCompositingOperationSourceAtop);
+            return YES;
+        }];
+        NSGraphicsContext* prev = [NSGraphicsContext currentContext];
+        NSGraphicsContext* nsgc = [NSGraphicsContext graphicsContextWithCGContext:g_ctx flipped:YES];
+        [NSGraphicsContext setCurrentContext:nsgc];
+        CGFloat pad = (size - img.size.width) * 0.5;
+        CGFloat pady = (size - img.size.height) * 0.5;
+        [tinted drawInRect:NSMakeRect(x + pad, y + pady, img.size.width, img.size.height)];
+        [NSGraphicsContext setCurrentContext:prev];
     }
 }
 
