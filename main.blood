@@ -45,6 +45,19 @@ fn fetch_bytes_for_url(raw_url: str) -> Option<Vec<u8>> needs { Shim } {
     .None
 }
 
+fn extract_query_param(url_str: str, key: str) -> str {
+    let pat = "${key}="
+    if (try url_str.find(pat.clone())) is .Ok(idx) {
+        let start = idx + pat.len()
+        let rest = url_str[start..url_str.len()].clone()
+        if (try rest.find("&")) is .Ok(amp) {
+            return rest[0..amp].clone()
+        }
+        return rest
+    }
+    ""
+}
+
 fn fetch_page_bundle(raw_url: str) -> (str, str) needs { Shim } {
     let parsed = parse_url(raw_url.clone())
     if parsed.scheme == "about" {
@@ -52,11 +65,25 @@ fn fetch_page_bundle(raw_url: str) -> (str, str) needs { Shim } {
     }
     let normalized = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
         raw_url.clone()
+    } else if !raw_url.contains(".") {
+        "https://html.duckduckgo.com/html/?q=${url_encode_query(raw_url.clone())}"
     } else {
         "https://${raw_url}"
     }
     if fetch_bytes_for_url(normalized.clone()) is .Some(bytes) {
         if (try std.text.from_utf8(bytes)) is .Ok(html) {
+            // If Google Search returns its JS-only gate, fall back to DuckDuckGo HTML with the same query
+            if html.contains("/httpservice/retry/enablejs") {
+                let q = extract_query_param(normalized.clone(), "q")
+                if !q.is_empty() {
+                    let ddg_url = "https://html.duckduckgo.com/html/?q=${q}"
+                    if fetch_bytes_for_url(ddg_url) is .Some(dbytes) {
+                        if (try std.text.from_utf8(dbytes)) is .Ok(dhtml) {
+                            return (dhtml, ".result { background-color: #f8fafc; border: 1px; border-radius: 10px; padding: 14px; margin: 10px; } .result__a { font-size: 18px; font-weight: bold; color: #1a0dab; } .result__url { color: #006621; font-size: 13px; } .result__snippet { color: #334155; font-size: 14px; }")
+                        }
+                    }
+                }
+            }
             let dom = parse_html(html.clone())
             let css_urls = dom.extract_stylesheet_urls()
             let extra_css = ""

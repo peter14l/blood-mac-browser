@@ -116,8 +116,18 @@ pub fn DomArena.collect_text(a: DomArena, node_id: u64, mut out: str) {
         let i = 0u64
         while i < a.nodes.len() {
             if a.nodes[i].kind == .Element && a.nodes[i].tag == target {
-                a.collect_text(i, mut out)
-                out.push("\n")
+                let skip = false
+                if target == "style" {
+                    if a.nodes[i].parent is .Some(pid) {
+                        if a.nodes[pid].tag == "noscript" {
+                            skip = true
+                        }
+                    }
+                }
+                if !skip {
+                    a.collect_text(i, mut out)
+                    out.push("\n")
+                }
             }
             i += 1
         }
