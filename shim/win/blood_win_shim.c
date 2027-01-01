@@ -202,6 +202,7 @@ void blood_surface_present_rgba(BloodSurfaceHandle surf, const uint8_t* rgba, si
     if (g_hwnd) {
         RECT r = { 0, TOOLBAR_H, (LONG)width, (LONG)(height + TOOLBAR_H) };
         InvalidateRect(g_hwnd, &r, FALSE);
+        UpdateWindow(g_hwnd);
     }
 }
 

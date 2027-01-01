@@ -209,9 +209,20 @@ pub fn parse_html(input: str) -> DomArena {
             }
             if inside.starts_with("/") {
                 let end_tag = std.text.ascii_lower_str(inside[1..inside.len()].trim())
-                if stack.len() > 1 {
-                    let top = stack[stack.len() - 1]
-                    if arena.nodes[top].tag == end_tag {
+                // Unwind stack to nearest matching open tag so mismatched tags never trap <head>
+                let match_idx = 0u64
+                let found = false
+                let s = stack.len()
+                while s > 1 {
+                    s -= 1
+                    if arena.nodes[stack[s]].tag == end_tag {
+                        match_idx = s
+                        found = true
+                        break
+                    }
+                }
+                if found {
+                    while stack.len() > match_idx {
                         let _ = try stack.pop()
                     }
                 }
@@ -229,8 +240,28 @@ pub fn parse_html(input: str) -> DomArena {
             let attrs = parse_attrs(attr_str)
             let parent_id = stack[stack.len() - 1]
             let elem_id = arena.add_element(parent_id, tag.clone(), attrs)
-            if !self_closing && !is_void_tag(tag) {
-                stack.push(elem_id)
+            if !self_closing && !is_void_tag(tag.clone()) {
+                if tag == "script" || tag == "style" {
+                    let close_pat = if tag == "script" { "</script" } else { "</style" }
+                    let raw_start = i
+                    let scan = i
+                    while scan + close_pat.len() <= n {
+                        let seg = std.text.ascii_lower_str(input[scan..(scan + close_pat.len())].clone())
+                        if seg == close_pat {
+                            break
+                        }
+                        scan += 1
+                    }
+                    if scan > raw_start {
+                        let _ = arena.add_text(elem_id, input[raw_start..scan].clone())
+                    }
+                    while scan < n && input.byte(scan) != 62 {
+                        scan += 1
+                    }
+                    i = if scan < n { scan + 1 } else { n }
+                } else {
+                    stack.push(elem_id)
+                }
             }
         } else {
             let start = i
