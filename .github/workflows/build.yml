@@ -1,0 +1,105 @@
+name: Build BloodBrowser (macOS & Windows)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    name: macOS Universal (arm64 + x86_64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood v0.0.30
+        run: |
+          mkdir -p "$HOME/.blood"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-macos-arm64.tar.gz" -o /tmp/blood.tar.gz
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood" --strip-components=1 || tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood"
+          if [ -d "$HOME/.blood/bin" ]; then
+            echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          else
+            find "$HOME/.blood" -name blood -type f -exec dirname {} \; | head -n1 >> "$GITHUB_PATH"
+          fi
+
+      - name: Check & Test (Blood)
+        run: |
+          blood --version
+          blood check
+          blood test
+
+      - name: Build arm64 & x86_64 Universal .app
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: |
+          mkdir -p dist/BloodBrowser.app/Contents/MacOS
+          mkdir -p dist/BloodBrowser.app/Contents/Resources
+          blood build --release --target aarch64-apple-darwin -o dist/BloodBrowser-arm64
+          if blood build --release --target x86_64-apple-darwin -o dist/BloodBrowser-x86_64; then
+            lipo -create -output dist/BloodBrowser.app/Contents/MacOS/BloodBrowser dist/BloodBrowser-arm64 dist/BloodBrowser-x86_64
+          else
+            echo "Warning: x86_64 cross-target unavailable in this Blood release; packaging arm64 binary."
+            cp dist/BloodBrowser-arm64 dist/BloodBrowser.app/Contents/MacOS/BloodBrowser
+          fi
+          strip -x dist/BloodBrowser.app/Contents/MacOS/BloodBrowser || true
+          cp macos/Info.plist dist/BloodBrowser.app/Contents/Info.plist
+          lipo -info dist/BloodBrowser.app/Contents/MacOS/BloodBrowser
+
+      - name: Verify < 100 MB Storage Budget
+        run: |
+          SIZE_MB=$(du -sm dist/BloodBrowser.app | awk '{print $1}')
+          echo "BloodBrowser.app size: ${SIZE_MB} MB"
+          if [ "$SIZE_MB" -ge 100 ]; then
+            echo "ERROR: App bundle exceeds 100 MB budget (${SIZE_MB} MB)"
+            exit 1
+          fi
+
+      - name: Package & Upload macOS Artifact
+        run: |
+          cd dist && zip -r -y ../BloodBrowser-macos.zip BloodBrowser.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BloodBrowser-macos
+          path: BloodBrowser-macos.zip
+
+  build-windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood v0.0.30
+        shell: pwsh
+        run: |
+          $bloodDir = "$env:LOCALAPPDATA\Programs\Blood"
+          New-Item -ItemType Directory -Force -Path $bloodDir | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip" -OutFile "$env:TEMP\blood.zip"
+          Expand-Archive -Path "$env:TEMP\blood.zip" -DestinationPath $bloodDir -Force
+          "$bloodDir\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Check, Test & Build (Blood)
+        shell: pwsh
+        run: |
+          blood --version
+          blood check
+          blood test
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          blood build --release -o dist\BloodBrowser.exe
+
+      - name: Verify < 100 MB Storage Budget
+        shell: pwsh
+        run: |
+          $sizeMB = [math]::Round((Get-Item "dist\BloodBrowser.exe").Length / 1MB, 2)
+          Write-Host "BloodBrowser.exe size: $sizeMB MB"
+          if ($sizeMB -ge 100) {
+            throw "ERROR: Binary exceeds 100 MB budget ($sizeMB MB)"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BloodBrowser-windows-x64
+          path: dist\BloodBrowser.exe

@@ -1,0 +1,27 @@
+Package {
+    name: "blood_browser"
+    version: "0.1.0"
+    entry: "blood_browser.main"
+    ffi: Ffi {
+        symbols: [
+            "blood_shim_init",
+            "blood_window_create",
+            "blood_window_set_title",
+            "blood_surface_create",
+            "blood_surface_resize",
+            "blood_surface_destroy",
+            "blood_run_event_loop"
+        ]
+        macos: Link {
+            c_sources: ["shim/mac/blood_mac_shim.m"]
+            include_dirs: ["shim"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["Cocoa", "Metal", "QuartzCore"]
+        }
+        windows: Link {
+            c_sources: ["shim/win/blood_win_shim.c"]
+            include_dirs: ["shim"]
+            libs: ["user32", "gdi32"]
+        }
+    }
+}

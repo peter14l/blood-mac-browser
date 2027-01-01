@@ -1,0 +1,31 @@
+namespace blood_browser
+
+extern service Shim {
+    fn init() -> i32 = "blood_shim_init"
+    fn window_create(title: std.ffi.CStr, width: u32, height: u32) -> u64 = "blood_window_create"
+    fn window_set_title(win: u64, title: std.ffi.CStr) = "blood_window_set_title"
+    fn surface_create(win: u64, tab_id: u64) -> u64 = "blood_surface_create"
+    fn surface_resize(surf: u64, width: u32, height: u32, scale: f32) = "blood_surface_resize"
+    fn surface_destroy(surf: u64) = "blood_surface_destroy"
+    fn run_event_loop() = "blood_run_event_loop"
+}
+
+pub fn default_window_title() -> str {
+    "BloodBrowser (0.1.0)"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Starting BloodBrowser...\n")?
+    provide { blood_browser.Shim } {
+        let _rc = Shim.init()
+        let win = Shim.window_create(c"BloodBrowser (0.1.0)", 1280, 800)
+        let surf = Shim.surface_create(win, 1)
+        Shim.surface_resize(surf, 1280, 800, 1.0)
+        Shim.run_event_loop()
+        Shim.surface_destroy(surf)
+    }
+}
+
+test "default title" {
+    assert default_window_title() == "BloodBrowser (0.1.0)"
+}
