@@ -22,90 +22,55 @@ fn strip_tabs_and_newlines(raw: str) -> str {
     (try out.to_str()).ok() ?? raw
 }
 
-pub fn parse_url(raw: str) -> ParsedUrl {
-    let cleaned = strip_tabs_and_newlines(raw.trim())
-    if cleaned.starts_with("about:") {
-        let rest = cleaned[6..cleaned.len()].clone()
-        return ParsedUrl {
-            scheme: "about",
-            host: rest,
-            port: 0,
-            path: "/",
-            query: "",
-        }
-    }
+fn is_special_scheme(s: str) -> bool {
+    s == "http" || s == "https" || s == "ws" || s == "wss" || s == "ftp" || s == "file"
+}
 
-    // Strip #fragment per WHATWG URL before splitting query/path
-    let no_frag = cleaned.clone()
-    if (try cleaned.find("#")) is .Ok(f_idx) {
-        no_frag = cleaned[0..f_idx].clone()
-    }
+fn is_scheme_char(b: u8, first: bool) -> bool {
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { return true }
+    if !first && ((b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46) { return true }
+    false
+}
 
-    let scheme = "https"
-    let rest = no_frag.clone()
-    if (try no_frag.find("://")) is .Ok(idx) {
-        scheme = std.text.ascii_lower_str(no_frag[0..idx].clone())
-        rest = no_frag[(idx + 3)..no_frag.len()].clone()
+fn find_scheme_colon(s: str) -> Option<u64> {
+    if s.is_empty() || !is_scheme_char(s.byte(0), true) { return .None }
+    let i = 1u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 58 { return .Some(i) }
+        if !is_scheme_char(b, false) { return .None }
+        i += 1
     }
+    .None
+}
 
-    let query = ""
-    let before_query = rest.clone()
-    if (try rest.find("?")) is .Ok(q_idx) {
-        before_query = rest[0..q_idx].clone()
-        query = rest[(q_idx + 1)..rest.len()].clone()
-    }
+fn replace_backslashes(s: str) -> str {
+    s.replace("\\", "/")
+}
 
-    let host_port = before_query.clone()
-    let path = "/"
-    if (try before_query.find("/")) is .Ok(slash_idx) {
-        host_port = before_query[0..slash_idx].clone()
-        path = before_query[slash_idx..before_query.len()].clone()
-        if path.is_empty() {
-            path = "/"
-        }
-    }
-
-    // Strip user:pass@ authority if present
-    if (try host_port.find("@")) is .Ok(at_idx) {
-        host_port = host_port[(at_idx + 1)..host_port.len()].clone()
-    }
-
-    let host = host_port.clone()
-    let port = if scheme == "http" { 80u16 } else { 443u16 }
-    if (try host_port.find(":")) is .Ok(colon_idx) {
-        host = host_port[0..colon_idx].clone()
-        let port_str = host_port[(colon_idx + 1)..host_port.len()].clone()
-        if !port_str.is_empty() {
-            let p_opt: Option<u64> = try std.num.parse_u64(port_str)
-            if p_opt is .Some(p) {
-                if p > 0 && p <= 65535 {
-                    port = p.to_u16()
-                }
-            }
-        }
-    }
-
-    ParsedUrl {
-        scheme: scheme,
-        host: std.text.ascii_lower_str(host),
-        port: port,
-        path: path.clone(),
-        query: query.clone(),
-    }
+fn encode_spaces(s: str) -> str {
+    s.replace(" ", "%20")
 }
 
 fn normalize_dot_segments(path: str) -> str {
+    let keep_trailing = path.ends_with("/") || path.ends_with("/.") || path.ends_with("/..") || path == "." || path == ".."
     let segs = path.split("/")
     let stack = Vec.new<str>()
     let i = 0u64
+    // Skip leading split empty element before first '/'
+    let start_i = if path.starts_with("/") { 1u64 } else { 0u64 }
+    i = start_i
     while i < segs.len() {
         let s = segs[i].clone()
         if s == ".." {
             if stack.len() > 0 {
                 let _ = try stack.pop()
             }
-        } else if !s.is_empty() && s != "." {
-            stack.push(s)
+        } else if s != "." {
+            // Skip only trailing empty element if path ends with '/'
+            if !(s.is_empty() && i + 1 == segs.len()) {
+                stack.push(s)
+            }
         }
         i += 1
     }
@@ -116,7 +81,126 @@ fn normalize_dot_segments(path: str) -> str {
         out.push(stack[k].clone())
         k += 1
     }
-    if out.is_empty() { "/" } else { out }
+    if out.is_empty() { return "/" }
+    if keep_trailing && !out.ends_with("/") { out.push("/") }
+    out
+}
+
+pub fn parse_url(raw: str) -> ParsedUrl {
+    let cleaned = strip_tabs_and_newlines(raw.trim())
+    if cleaned.starts_with("about:") {
+        let rest = cleaned[6..cleaned.len()].clone()
+        return ParsedUrl { scheme: "about", host: rest, port: 0, path: "/", query: "" }
+    }
+
+    let no_frag = cleaned.clone()
+    if (try cleaned.find("#")) is .Ok(f_idx) {
+        no_frag = cleaned[0..f_idx].clone()
+    }
+
+    let scheme = "https"
+    let rest = no_frag.clone()
+    let has_scheme = false
+    if find_scheme_colon(no_frag.clone()) is .Some(c_idx) {
+        scheme = std.text.ascii_lower_str(no_frag[0..c_idx].clone())
+        rest = no_frag[(c_idx + 1)..no_frag.len()].clone()
+        has_scheme = true
+    }
+
+    let special = is_special_scheme(scheme.clone())
+    if special {
+        rest = replace_backslashes(rest)
+    }
+
+    // Check if authority // follows scheme (or special non-file scheme)
+    let has_authority = false
+    if rest.starts_with("//") {
+        rest = rest[2..rest.len()].clone()
+        has_authority = true
+    } else if special && scheme != "file" {
+        while rest.starts_with("/") {
+            rest = rest[1..rest.len()].clone()
+        }
+        has_authority = true
+    } else if !has_scheme {
+        has_authority = true
+    }
+
+    let query = ""
+    let before_query = rest.clone()
+    if (try rest.find("?")) is .Ok(q_idx) {
+        before_query = rest[0..q_idx].clone()
+        query = encode_spaces(rest[(q_idx + 1)..rest.len()].clone())
+    }
+
+    if !has_authority {
+        // Opaque path (e.g., lolscheme:x x, a: foo.com)
+        return ParsedUrl {
+            scheme: scheme,
+            host: "",
+            port: 0,
+            path: before_query,
+            query: query,
+        }
+    }
+
+    let host_port = before_query.clone()
+    let path = "/"
+    if (try before_query.find("/")) is .Ok(slash_idx) {
+        host_port = before_query[0..slash_idx].clone()
+        path = before_query[slash_idx..before_query.len()].clone()
+        if path.is_empty() { path = "/" }
+    }
+    path = encode_spaces(normalize_dot_segments(path))
+
+    // Strip up to LAST '@' for userinfo
+    let last_at = 0u64
+    let found_at = false
+    let ai = 0u64
+    while ai < host_port.len() {
+        if host_port.byte(ai) == 64 {
+            last_at = ai
+            found_at = true
+        }
+        ai += 1
+    }
+    if found_at {
+        host_port = host_port[(last_at + 1)..host_port.len()].clone()
+    }
+
+    let host = host_port.clone()
+    let port = if scheme == "http" || scheme == "ws" { 80u16 } else if scheme == "ftp" { 21u16 } else { 443u16 }
+    if host_port.starts_with("[") {
+        if (try host_port.find("]:")) is .Ok(bc) {
+            host = host_port[0..(bc + 1)].clone()
+            let port_str = host_port[(bc + 2)..host_port.len()].clone()
+            if !port_str.is_empty() {
+                let p_opt: Option<u64> = try std.num.parse_u64(port_str)
+                if p_opt is .Some(p) {
+                    if p <= 65535 { port = p.to_u16() }
+                }
+            }
+        }
+    } else {
+        if (try host_port.find(":")) is .Ok(colon_idx) {
+            host = host_port[0..colon_idx].clone()
+            let port_str = host_port[(colon_idx + 1)..host_port.len()].clone()
+            if !port_str.is_empty() {
+                let p_opt: Option<u64> = try std.num.parse_u64(port_str)
+                if p_opt is .Some(p) {
+                    if p <= 65535 { port = p.to_u16() }
+                }
+            }
+        }
+    }
+
+    ParsedUrl {
+        scheme: scheme,
+        host: std.text.ascii_lower_str(host),
+        port: port,
+        path: path,
+        query: query,
+    }
 }
 
 fn base_dir(path: str) -> str {
@@ -132,31 +216,41 @@ fn base_dir(path: str) -> str {
 
 pub fn resolve_url(base_raw: str, rel_raw: str) -> str {
     let rel = strip_tabs_and_newlines(rel_raw.trim())
-    if rel.starts_with("http://") || rel.starts_with("https://") || rel.starts_with("about:") {
-        return rel
-    }
     let base = parse_url(base_raw)
-    if rel.starts_with("//") {
-        return "${base.scheme}:${rel}"
-    }
-    if rel.starts_with("http:") && !rel.starts_with("http://") {
-        rel = rel[5..rel.len()].clone()
-    } else if rel.starts_with("https:") && !rel.starts_with("https://") {
-        rel = rel[6..rel.len()].clone()
-    }
     let port_suffix = if (base.scheme == "http" && base.port != 80) || (base.scheme == "https" && base.port != 443) {
         ":${base.port}"
     } else {
         ""
     }
-    if rel.starts_with("/") {
-        return "${base.scheme}://${base.host}${port_suffix}${normalize_dot_segments(rel)}"
+    let base_q = if base.query.is_empty() { "" } else { "?${base.query}" }
+
+    if rel.is_empty() || rel.starts_with("#") {
+        return "${base.scheme}://${base.host}${port_suffix}${base.path}${base_q}"
     }
-    if rel.starts_with("?") {
-        return "${base.scheme}://${base.host}${port_suffix}${base.path}${rel}"
+    if rel.starts_with("about:") { return rel }
+
+    if find_scheme_colon(rel.clone()) is .Some(c_idx) {
+        let sc = std.text.ascii_lower_str(rel[0..c_idx].clone())
+        let after = rel[(c_idx + 1)..rel.len()].clone()
+        if sc == base.scheme && !after.starts_with("//") && !after.starts_with("\\\\") {
+            rel = after
+        } else {
+            return rel
+        }
+    }
+
+    let norm_rel = if is_special_scheme(base.scheme.clone()) { replace_backslashes(rel) } else { rel }
+    if norm_rel.starts_with("//") {
+        return "${base.scheme}:${norm_rel}"
+    }
+    if norm_rel.starts_with("/") {
+        return "${base.scheme}://${base.host}${port_suffix}${normalize_dot_segments(norm_rel)}"
+    }
+    if norm_rel.starts_with("?") {
+        return "${base.scheme}://${base.host}${port_suffix}${base.path}${norm_rel}"
     }
     let dir = base_dir(base.path.clone())
-    let joined = normalize_dot_segments("${dir}${rel}")
+    let joined = normalize_dot_segments("${dir}${norm_rel}")
     "${base.scheme}://${base.host}${port_suffix}${joined}"
 }
 
