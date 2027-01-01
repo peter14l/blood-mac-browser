@@ -113,7 +113,7 @@ pub fn default_style_for_tag(tag: str) -> ComputedStyle {
         style.display = .Inline
         if tag == "a" {
             style.color = Color { r: 26, g: 13, b: 171, a: 255 }
-            style.underline = true
+            style.underline = false
         }
         if tag == "strong" || tag == "b" {
             style.bold = true

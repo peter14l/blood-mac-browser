@@ -120,7 +120,7 @@ fn layout_node(
                 })
             }
             let out_rh = if line_h > next_row_h { line_h } else { next_row_h }
-            return (draw_x + est_w + 4.0, draw_y, out_rh)
+            return (draw_x + est_w + 10.0, draw_y, out_rh)
         } else {
             if draw_x > area_x {
                 draw_x = area_x
@@ -284,7 +284,9 @@ fn layout_node(
                 by = cur_y + row_h + 6.0
                 nrh = 0.0
             }
-            if bx == area_x && inherit_align == .Center && btn_w < avail_w {
+            if bx == area_x && inherit_align == .Center && (btn_w * 2.0) < avail_w {
+                bx = area_x + (avail_w * 0.5) - btn_w - 6.0
+            } else if bx == area_x && inherit_align == .Center && btn_w < avail_w {
                 bx = area_x + ((avail_w - btn_w) * 0.5)
             }
             dl.cmds.push(DisplayCmd.FillRect {
