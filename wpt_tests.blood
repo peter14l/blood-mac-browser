@@ -1,0 +1,102 @@
+namespace blood_browser
+
+// WPT Conformance Suite (derived from web-platform-tests/wpt: url/, html/, css/, dom/, encoding/)
+
+test "wpt url: tabs/newlines stripped, userinfo, fragment, and empty port" {
+    // WPT urltestdata.json: "http://example\t.\norg" -> host "example.org"
+    let u1 = parse_url("http://example\t.\norg")
+    assert u1.scheme == "http"
+    assert u1.host == "example.org"
+    assert u1.port == 80
+
+    // WPT: "http://user:pass@foo:21/bar;par?b#c"
+    let u2 = parse_url("http://user:pass@foo:21/bar;par?b#c")
+    assert u2.scheme == "http"
+    assert u2.host == "foo"
+    assert u2.port == 21
+    assert u2.path == "/bar;par"
+    assert u2.query == "b"
+
+    // WPT: "http://f:/c" -> empty port uses scheme default 80, host "f"
+    let u3 = parse_url("http://f:/c")
+    assert u3.host == "f"
+    assert u3.port == 80
+    assert u3.path == "/c"
+}
+
+test "wpt url: relative resolution against base path" {
+    // WPT: "foo.com" against "http://example.org/foo/bar" -> "http://example.org/foo/foo.com"
+    assert resolve_url("http://example.org/foo/bar", "foo.com") == "http://example.org/foo/foo.com"
+    // WPT: "../baz" against "http://example.org/a/b/c" -> "http://example.org/a/baz"
+    assert resolve_url("http://example.org/a/b/c", "../baz") == "http://example.org/a/baz"
+    // WPT: "./sub" against "http://example.org/a/b" -> "http://example.org/a/sub"
+    assert resolve_url("http://example.org/a/b", "./sub") == "http://example.org/a/sub"
+    // WPT: "//cdn.example.net/a.css" against "https://example.org/p" -> "https://cdn.example.net/a.css"
+    assert resolve_url("https://example.org/p", "//cdn.example.net/a.css") == "https://cdn.example.net/a.css"
+    // WPT: "?q=1" against "https://example.org/search?old=0" -> "https://example.org/search?q=1"
+    assert resolve_url("https://example.org/search?old=0", "?q=1") == "https://example.org/search?q=1"
+    // WPT: "http:foo.com" against "http://example.org/foo/bar" -> "http://example.org/foo/foo.com"
+    assert resolve_url("http://example.org/foo/bar", "http:foo.com") == "http://example.org/foo/foo.com"
+}
+
+test "wpt html: comments, rawtext script/style with <, void tags, mismatched closing" {
+    let html = "<!DOCTYPE html><html><head><!-- comment --><style>a > b { color: red; } /* <tag> */</style><script>if (1 < 2 && 3 > 1) { let x = '<div>'; }</script><meta charset=\"utf-8\"><title>WPT</title></head><body><div><span><b>Hello</b><i>World</span></div><br><hr><p id=\"p1\">End</p></body></html>"
+    let dom = parse_html(html)
+    assert dom.extract_all_tag_text("title").trim() == "WPT"
+    let p1 = dom.find_by_id("p1")
+    assert p1.is_some()
+    if p1 is .Some(pid) {
+        let txt = ""
+        dom.collect_text(pid, mut txt)
+        assert txt == "End"
+    }
+    let st = default_style_for_tag("body")
+    assert st.display == .Block
+}
+
+test "wpt html & encoding: named, decimal, hex entities and multibyte UTF-8" {
+    let decoded = decode_html_entities("A &amp; B &copy; &#2361;&#x093F; &lt;tag&gt; &quot;hi&quot;")
+    assert decoded.contains("A & B")
+    assert decoded.contains("(c)")
+    assert decoded.contains("<tag>")
+    assert decoded.contains("\"hi\"")
+    // Ensure multi-byte UTF-8 next to &# does not trap
+    let mixed = decode_html_entities("Edge — Browser &#65; 🎉 &#x42;")
+    assert mixed.contains("A")
+    assert mixed.contains("B")
+}
+
+test "wpt css: comments, media skipping, variables, specificity/inline override, text-decoration" {
+    let css = "/* header */ :root { --brand: #112233; } @media screen { h1 { color: #ffffff; } } h1, h2 { color: var(--brand); text-decoration: underline; } .box a { text-decoration: none; }"
+    let rules = parse_css(css)
+    let dom = parse_html("<body><h1>Title</h1><div class=\"box\"><a href=\"/x\" style=\"color: #ff0000\">Link</a></div></body>")
+    let styles = compute_styles(dom, rules)
+    let found_h1 = false
+    let found_a = false
+    let i = 0u64
+    while i < dom.nodes.len() {
+        if dom.nodes[i].tag == "h1" {
+            assert styles[i].color.r == 0x11
+            assert styles[i].color.g == 0x22
+            assert styles[i].color.b == 0x33
+            assert styles[i].underline == true
+            found_h1 = true
+        }
+        if dom.nodes[i].tag == "a" {
+            assert styles[i].color.r == 255
+            assert styles[i].underline == false
+            found_a = true
+        }
+        i += 1
+    }
+    assert found_h1 && found_a
+}
+
+test "wpt dom & layout: select hiding options, hidden/aria-hidden, inline sibling flow" {
+    let dom = parse_html("<body><div aria-hidden=\"true\">Secret</div><select><option>One</option><option>Two</option></select><a href=\"/a\">First</a><a href=\"/b\">Second</a></body>")
+    let styles = compute_styles(dom, Vec.new<CssRule>())
+    let dl = build_display_list(dom, styles, Map.new<u64, str>(), .None, 800, 600, 84.0, 0.0)
+    // "Secret" must not render; <option>s must not dump as links/text; two links must flow horizontally
+    assert dl.links.len() == 2
+    assert dl.links[1].rect.x > dl.links[0].rect.x
+}

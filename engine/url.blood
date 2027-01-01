@@ -8,10 +8,24 @@ pub struct ParsedUrl {
     pub query: str,
 }
 
+fn strip_tabs_and_newlines(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        if b != 9 && b != 10 && b != 13 {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    (try out.to_str()).ok() ?? raw
+}
+
 pub fn parse_url(raw: str) -> ParsedUrl {
-    let trimmed = raw.trim()
-    if trimmed.starts_with("about:") {
-        let rest = trimmed[6..trimmed.len()].clone()
+    let cleaned = strip_tabs_and_newlines(raw.trim())
+    if cleaned.starts_with("about:") {
+        let rest = cleaned[6..cleaned.len()].clone()
         return ParsedUrl {
             scheme: "about",
             host: rest,
@@ -21,14 +35,17 @@ pub fn parse_url(raw: str) -> ParsedUrl {
         }
     }
 
+    // Strip #fragment per WHATWG URL before splitting query/path
+    let no_frag = cleaned.clone()
+    if (try cleaned.find("#")) is .Ok(f_idx) {
+        no_frag = cleaned[0..f_idx].clone()
+    }
+
     let scheme = "https"
-    let rest = trimmed.clone()
-    if (try trimmed.find("://")) is .Ok(idx) {
-        scheme = trimmed[0..idx].clone()
-        rest = trimmed[(idx + 3)..trimmed.len()].clone()
-    } else if !trimmed.starts_with("/") {
-        // Bare domain like example.com -> default to https://
-        scheme = "https"
+    let rest = no_frag.clone()
+    if (try no_frag.find("://")) is .Ok(idx) {
+        scheme = std.text.ascii_lower_str(no_frag[0..idx].clone())
+        rest = no_frag[(idx + 3)..no_frag.len()].clone()
     }
 
     let query = ""
@@ -48,30 +65,73 @@ pub fn parse_url(raw: str) -> ParsedUrl {
         }
     }
 
+    // Strip user:pass@ authority if present
+    if (try host_port.find("@")) is .Ok(at_idx) {
+        host_port = host_port[(at_idx + 1)..host_port.len()].clone()
+    }
+
     let host = host_port.clone()
     let port = if scheme == "http" { 80u16 } else { 443u16 }
     if (try host_port.find(":")) is .Ok(colon_idx) {
         host = host_port[0..colon_idx].clone()
         let port_str = host_port[(colon_idx + 1)..host_port.len()].clone()
-        let p_opt: Option<u64> = try std.num.parse_u64(port_str)
-        if p_opt is .Some(p) {
-            if p > 0 && p <= 65535 {
-                port = p.to_u16()
+        if !port_str.is_empty() {
+            let p_opt: Option<u64> = try std.num.parse_u64(port_str)
+            if p_opt is .Some(p) {
+                if p > 0 && p <= 65535 {
+                    port = p.to_u16()
+                }
             }
         }
     }
 
     ParsedUrl {
         scheme: scheme,
-        host: host.clone(),
+        host: std.text.ascii_lower_str(host),
         port: port,
         path: path.clone(),
         query: query.clone(),
     }
 }
 
+fn normalize_dot_segments(path: str) -> str {
+    let segs = path.split("/")
+    let stack = Vec.new<str>()
+    let i = 0u64
+    while i < segs.len() {
+        let s = segs[i].clone()
+        if s == ".." {
+            if stack.len() > 0 {
+                let _ = try stack.pop()
+            }
+        } else if !s.is_empty() && s != "." {
+            stack.push(s)
+        }
+        i += 1
+    }
+    let out = ""
+    let k = 0u64
+    while k < stack.len() {
+        out.push("/")
+        out.push(stack[k].clone())
+        k += 1
+    }
+    if out.is_empty() { "/" } else { out }
+}
+
+fn base_dir(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == 47 {
+            return path[0..(i + 1)].clone()
+        }
+    }
+    "/"
+}
+
 pub fn resolve_url(base_raw: str, rel_raw: str) -> str {
-    let rel = rel_raw.trim()
+    let rel = strip_tabs_and_newlines(rel_raw.trim())
     if rel.starts_with("http://") || rel.starts_with("https://") || rel.starts_with("about:") {
         return rel
     }
@@ -79,13 +139,25 @@ pub fn resolve_url(base_raw: str, rel_raw: str) -> str {
     if rel.starts_with("//") {
         return "${base.scheme}:${rel}"
     }
+    if rel.starts_with("http:") && !rel.starts_with("http://") {
+        rel = rel[5..rel.len()].clone()
+    } else if rel.starts_with("https:") && !rel.starts_with("https://") {
+        rel = rel[6..rel.len()].clone()
+    }
+    let port_suffix = if (base.scheme == "http" && base.port != 80) || (base.scheme == "https" && base.port != 443) {
+        ":${base.port}"
+    } else {
+        ""
+    }
     if rel.starts_with("/") {
-        return "${base.scheme}://${base.host}${rel}"
+        return "${base.scheme}://${base.host}${port_suffix}${normalize_dot_segments(rel)}"
     }
     if rel.starts_with("?") {
-        return "${base.scheme}://${base.host}${base.path}${rel}"
+        return "${base.scheme}://${base.host}${port_suffix}${base.path}${rel}"
     }
-    "${base.scheme}://${base.host}/${rel}"
+    let dir = base_dir(base.path.clone())
+    let joined = normalize_dot_segments("${dir}${rel}")
+    "${base.scheme}://${base.host}${port_suffix}${joined}"
 }
 
 pub fn url_encode_query(raw: str) -> str {
