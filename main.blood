@@ -7,8 +7,13 @@ extern service Shim {
     fn window_set_url(win: u64, url: [u8]) = "blood_window_set_url"
     fn surface_create(win: u64, tab_id: u64) -> u64 = "blood_surface_create"
     fn surface_resize(surf: u64, width: u32, height: u32, scale: f32) = "blood_surface_resize"
-    fn surface_present_rgba(surf: u64, rgba: [u8], width: u32, height: u32) = "blood_surface_present_rgba"
     fn surface_destroy(surf: u64) = "blood_surface_destroy"
+    fn canvas_begin(surf: u64, width: u32, height: u32, r: u8, g: u8, b: u8) = "blood_canvas_begin"
+    fn canvas_fill_rect(surf: u64, x: f32, y: f32, w: f32, h: f32, r: u8, g: u8, b: u8, a: u8, radius: f32) = "blood_canvas_fill_rect"
+    fn canvas_stroke_rect(surf: u64, x: f32, y: f32, w: f32, h: f32, r: u8, g: u8, b: u8, a: u8, line_w: f32, radius: f32) = "blood_canvas_stroke_rect"
+    fn canvas_draw_text(surf: u64, x: f32, y: f32, w: f32, h: f32, utf8: [u8], font_size: f32, bold: bool, underline: bool, r: u8, g: u8, b: u8, a: u8) = "blood_canvas_draw_text"
+    fn canvas_draw_image(surf: u64, x: f32, y: f32, w: f32, h: f32, img: [u8]) = "blood_canvas_draw_image"
+    fn canvas_end(surf: u64) = "blood_canvas_end"
     fn poll_event(
         mut url_buf: [u8],
         mut url_len: std.ffi.CSize,
@@ -25,31 +30,81 @@ extern service Shim {
 }
 
 pub fn default_window_title() -> str {
-    "BloodBrowser (0.1.0)"
+    "BloodBrowser (0.2.0)"
 }
 
-fn fetch_html_for_url(raw_url: str) -> str needs { Shim } {
-    let parsed = parse_url(raw_url)
+fn fetch_bytes_for_url(raw_url: str) -> Option<Vec<u8>> needs { Shim } {
+    let url_bytes = std.bytes.of_str(raw_url)
+    let buf = Vec.filled<u8>(524288u64, 0u8)
+    let got_len = std.ffi.CSize.from_u64(0u64)
+    let rc = Shim.http_fetch(url_bytes.view_of(), mut buf.items.slice_mut(0u64, buf.len()), mut got_len)
+    let n = got_len.to_u64()
+    if rc == 0 && n > 0 {
+        return .Some(buf.slice(0u64, n))
+    }
+    .None
+}
+
+fn fetch_page_bundle(raw_url: str) -> (str, str) needs { Shim } {
+    let parsed = parse_url(raw_url.clone())
     if parsed.scheme == "about" {
-        return builtin_about_page(parsed.host.clone())
+        return (builtin_about_page(parsed.host.clone()), "")
     }
     let normalized = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
         raw_url.clone()
     } else {
         "https://${raw_url}"
     }
-    let url_bytes = std.bytes.of_str(normalized.clone())
-    let buf = Vec.filled<u8>(524288u64, 0u8)
-    let got_len = std.ffi.CSize.from_u64(0u64)
-    let rc = Shim.http_fetch(url_bytes.view_of(), mut buf.items.slice_mut(0u64, buf.len()), mut got_len)
-    let n = got_len.to_u64()
-    if rc == 0 && n > 0 {
-        let sliced = buf.slice(0u64, n)
-        if (try std.text.from_utf8(sliced)) is .Ok(txt) {
-            return txt
+    if fetch_bytes_for_url(normalized.clone()) is .Some(bytes) {
+        if (try std.text.from_utf8(bytes)) is .Ok(html) {
+            let dom = parse_html(html.clone())
+            let css_urls = dom.extract_stylesheet_urls()
+            let extra_css = ""
+            let i = 0u64
+            while i < css_urls.len() && i < 4 {
+                let abs_css = resolve_url(normalized.clone(), css_urls[i].clone())
+                if fetch_bytes_for_url(abs_css) is .Some(cbytes) {
+                    if (try std.text.from_utf8(cbytes)) is .Ok(ctext) {
+                        extra_css.push(ctext)
+                        extra_css.push("\n")
+                    }
+                }
+                i += 1
+            }
+            return (html, extra_css)
         }
     }
-    "<html><body><h1>NETWORK ERROR</h1><p>COULD NOT LOAD ${normalized}</p><p><a href=\"about:home\">RETURN HOME</a></p></body></html>"
+    ("<html><body><h1>Network Error</h1><p>Could not load ${normalized}</p><p><a href=\"about:home\">Return Home</a></p></body></html>", "")
+}
+
+fn present_display_list(surf: u64, mut b: BrowserState, dl: DisplayList, w: u32, h: u32) needs { Shim } {
+    Shim.canvas_begin(surf, w, h, 255u8, 255u8, 255u8)
+    let i = 0u64
+    while i < dl.cmds.len() {
+        match dl.cmds[i] {
+            .FillRect { rect, color, radius } => {
+                Shim.canvas_fill_rect(surf, rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a, radius)
+            }
+            .StrokeRect { rect, color, line_w, radius } => {
+                Shim.canvas_stroke_rect(surf, rect.x, rect.y, rect.w, rect.h, color.r, color.g, color.b, color.a, line_w, radius)
+            }
+            .DrawText { rect, text, color, font_size, bold, underline } => {
+                let tb = std.bytes.of_str(text.clone())
+                Shim.canvas_draw_text(surf, rect.x, rect.y, rect.w, rect.h, tb.view_of(), font_size, bold, underline, color.r, color.g, color.b, color.a)
+            }
+            .DrawImage { rect, src } => {
+                let abs_src = resolve_url(b.tabs[b.active_tab].url.clone(), src.clone())
+                if b.image_cache.get_view(abs_src.clone()) is .Some(cached) {
+                    Shim.canvas_draw_image(surf, rect.x, rect.y, rect.w, rect.h, cached.view_of())
+                } else if fetch_bytes_for_url(abs_src.clone()) is .Some(img_bytes) {
+                    Shim.canvas_draw_image(surf, rect.x, rect.y, rect.w, rect.h, img_bytes.view_of())
+                    b.image_cache.insert(abs_src, img_bytes)
+                }
+            }
+        }
+        i += 1
+    }
+    Shim.canvas_end(surf)
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -60,12 +115,12 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 
     provide { blood_browser.Shim } {
         let _rc = Shim.init()
-        let win = Shim.window_create(c"BloodBrowser (0.1.0)", w, h)
+        let win = Shim.window_create(c"BloodBrowser (0.2.0)", w, h)
         let surf = Shim.surface_create(win, 1)
         Shim.surface_resize(surf, w, h, 1.0)
 
-        let fb = browser.render_active_tab(w, h)
-        Shim.surface_present_rgba(surf, fb.view_of(), w, h)
+        let dl0 = browser.prepare_display_list(w, h)
+        present_display_list(surf, mut browser, dl0, w, h)
 
         let url_buf = Vec.filled<u8>(2048u64, 0u8)
         let url_len = std.ffi.CSize.from_u64(0u64)
@@ -82,35 +137,39 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                 let n = url_len.to_u64()
                 let u_slice = url_buf.slice(0u64, n)
                 if (try std.text.from_utf8(u_slice)) is .Ok(new_url) {
-                    let html = fetch_html_for_url(new_url.clone())
-                    browser.navigate_with_html(new_url, html)
+                    let (html, css) = fetch_page_bundle(new_url.clone())
+                    browser.navigate_with_html(new_url, html, css)
                     dirty = true
                 }
             } else if kind == 3 {
                 if browser.pop_back_url() is .Some(prev_url) {
-                    let html = fetch_html_for_url(prev_url.clone())
+                    let (html, css) = fetch_page_bundle(prev_url)
                     browser.tabs[browser.active_tab].html_src = html
+                    browser.tabs[browser.active_tab].extra_css = css
                     dirty = true
                 }
             } else if kind == 4 {
                 if browser.pop_forward_url() is .Some(fwd_url) {
-                    let html = fetch_html_for_url(fwd_url.clone())
+                    let (html, css) = fetch_page_bundle(fwd_url)
                     browser.tabs[browser.active_tab].html_src = html
+                    browser.tabs[browser.active_tab].extra_css = css
                     dirty = true
                 }
             } else if kind == 5 {
                 let cur_url = browser.tabs[browser.active_tab].url.clone()
-                browser.tabs[browser.active_tab].html_src = fetch_html_for_url(cur_url)
+                let (html, css) = fetch_page_bundle(cur_url)
+                browser.tabs[browser.active_tab].html_src = html
+                browser.tabs[browser.active_tab].extra_css = css
                 dirty = true
             } else if kind == 6 {
                 let _tid = browser.new_tab("about:home")
                 dirty = true
             } else if kind == 7 {
-                if browser.hit_test_link(ev_x, ev_y) is .Some(href) {
-                    let html = fetch_html_for_url(href.clone())
-                    browser.navigate_with_html(href, html)
-                    dirty = true
+                if browser.handle_click(ev_x, ev_y) is .Some(target_url) {
+                    let (html, css) = fetch_page_bundle(target_url.clone())
+                    browser.navigate_with_html(target_url, html, css)
                 }
+                dirty = true
             } else if kind == 8 {
                 browser.scroll_by(ev_y)
                 dirty = true
@@ -119,11 +178,21 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
                 h = ev_h
                 Shim.surface_resize(surf, w, h, 1.0)
                 dirty = true
+            } else if kind == 10 {
+                if browser.handle_key_char(ev_w) {
+                    dirty = true
+                }
+            } else if kind == 11 {
+                if browser.handle_key_special(ev_w) is .Some(submit_url) {
+                    let (html, css) = fetch_page_bundle(submit_url.clone())
+                    browser.navigate_with_html(submit_url, html, css)
+                }
+                dirty = true
             }
 
             if dirty {
-                let next_fb = browser.render_active_tab(w, h)
-                Shim.surface_present_rgba(surf, next_fb.view_of(), w, h)
+                let next_dl = browser.prepare_display_list(w, h)
+                present_display_list(surf, mut browser, next_dl, w, h)
                 let cur_u = std.bytes.of_str(browser.tabs[browser.active_tab].url.clone())
                 Shim.window_set_url(win, cur_u.view_of())
                 let cur_t = std.bytes.of_str(browser.tabs[browser.active_tab].title.clone())
@@ -135,5 +204,5 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 
 test "default title" {
-    assert default_window_title() == "BloodBrowser (0.1.0)"
+    assert default_window_title() == "BloodBrowser (0.2.0)"
 }

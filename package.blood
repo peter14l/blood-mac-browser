@@ -1,6 +1,6 @@
 Package {
     name: "blood_browser"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "blood_browser.main"
     ffi: Ffi {
         symbols: [
@@ -10,8 +10,14 @@ Package {
             "blood_window_set_url",
             "blood_surface_create",
             "blood_surface_resize",
-            "blood_surface_present_rgba",
             "blood_surface_destroy",
+            "blood_canvas_begin",
+            "blood_canvas_fill_rect",
+            "blood_canvas_stroke_rect",
+            "blood_canvas_measure_text",
+            "blood_canvas_draw_text",
+            "blood_canvas_draw_image",
+            "blood_canvas_end",
             "blood_poll_event",
             "blood_http_fetch"
         ]
@@ -19,12 +25,12 @@ Package {
             c_sources: ["shim/mac/blood_mac_shim.m"]
             include_dirs: ["shim"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["Cocoa", "Metal", "QuartzCore"]
+            frameworks: ["Cocoa", "Metal", "QuartzCore", "CoreGraphics", "CoreText", "ImageIO"]
         }
         windows: Link {
             c_sources: ["shim/win/blood_win_shim.c"]
             include_dirs: ["shim"]
-            libs: ["user32", "gdi32", "winhttp"]
+            libs: ["user32", "gdi32", "winhttp", "ole32", "windowscodecs"]
         }
     }
 }

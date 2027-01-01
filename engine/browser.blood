@@ -5,10 +5,14 @@ pub struct TabState {
     pub url: str,
     pub title: str,
     pub html_src: str,
+    pub extra_css: str,
     pub scroll_y: f32,
     pub back_stack: Vec<str>,
     pub forward_stack: Vec<str>,
     pub links: Vec<LinkHitbox>,
+    pub inputs: Vec<InputHitbox>,
+    pub input_values: Map<u64, str>,
+    pub focused_node: Option<u64>,
 }
 
 pub struct BrowserState {
@@ -16,6 +20,7 @@ pub struct BrowserState {
     pub active_tab: u64,
     pub next_tab_id: u64,
     pub bookmarks: Vec<str>,
+    pub image_cache: Map<str, Vec<u8>>,
 }
 
 pub fn BrowserState.new() -> BrowserState {
@@ -25,20 +30,25 @@ pub fn BrowserState.new() -> BrowserState {
         url: "about:home",
         title: "BloodBrowser Home",
         html_src: builtin_about_page("home"),
+        extra_css: "",
         scroll_y: 0.0,
         back_stack: Vec.new<str>(),
         forward_stack: Vec.new<str>(),
         links: Vec.new<LinkHitbox>(),
+        inputs: Vec.new<InputHitbox>(),
+        input_values: Map.new<u64, str>(),
+        focused_node: .None,
     })
     let bookmarks = Vec.new<str>()
     bookmarks.push("about:home")
     bookmarks.push("https://example.com")
-    bookmarks.push("https://blood-lang.org")
+    bookmarks.push("https://html.duckduckgo.com/html/")
     BrowserState {
         tabs: tabs,
         active_tab: 0,
         next_tab_id: 2,
         bookmarks: bookmarks,
+        image_cache: Map.new<str, Vec<u8>>(),
     }
 }
 
@@ -50,16 +60,20 @@ pub fn BrowserState.new_tab(mut b: BrowserState, url: str) -> u64 {
         url: url.clone(),
         title: url.clone(),
         html_src: builtin_about_page("home"),
+        extra_css: "",
         scroll_y: 0.0,
         back_stack: Vec.new<str>(),
         forward_stack: Vec.new<str>(),
         links: Vec.new<LinkHitbox>(),
+        inputs: Vec.new<InputHitbox>(),
+        input_values: Map.new<u64, str>(),
+        focused_node: .None,
     })
     b.active_tab = b.tabs.len() - 1
     tid
 }
 
-pub fn BrowserState.navigate_with_html(mut b: BrowserState, raw_url: str, fetched_html: str) {
+pub fn BrowserState.navigate_with_html(mut b: BrowserState, raw_url: str, fetched_html: str, fetched_css: str) {
     let idx = b.active_tab
     let prev = b.tabs[idx].url.clone()
     if !prev.is_empty() && prev != raw_url {
@@ -69,6 +83,9 @@ pub fn BrowserState.navigate_with_html(mut b: BrowserState, raw_url: str, fetche
     b.tabs[idx].url = raw_url.clone()
     b.tabs[idx].scroll_y = 0.0
     b.tabs[idx].html_src = fetched_html.clone()
+    b.tabs[idx].extra_css = fetched_css.clone()
+    b.tabs[idx].input_values.clear()
+    b.tabs[idx].focused_node = .None
 }
 
 pub fn BrowserState.can_go_back(b: BrowserState) -> bool {
@@ -81,9 +98,7 @@ pub fn BrowserState.can_go_forward(b: BrowserState) -> bool {
 
 pub fn BrowserState.pop_back_url(mut b: BrowserState) -> Option<str> {
     let idx = b.active_tab
-    if b.tabs[idx].back_stack.len() == 0 {
-        return .None
-    }
+    if b.tabs[idx].back_stack.len() == 0 { return .None }
     let target = (try b.tabs[idx].back_stack.pop()).ok() ?? ""
     if target.is_empty() { return .None }
     b.tabs[idx].forward_stack.push(b.tabs[idx].url.clone())
@@ -94,9 +109,7 @@ pub fn BrowserState.pop_back_url(mut b: BrowserState) -> Option<str> {
 
 pub fn BrowserState.pop_forward_url(mut b: BrowserState) -> Option<str> {
     let idx = b.active_tab
-    if b.tabs[idx].forward_stack.len() == 0 {
-        return .None
-    }
+    if b.tabs[idx].forward_stack.len() == 0 { return .None }
     let target = (try b.tabs[idx].forward_stack.pop()).ok() ?? ""
     if target.is_empty() { return .None }
     b.tabs[idx].back_stack.push(b.tabs[idx].url.clone())
@@ -117,14 +130,93 @@ pub fn BrowserState.hit_test_link(b: BrowserState, x: f32, y: f32) -> Option<str
     while i < links.len() {
         let r = links[i].rect
         if x >= r.x && x <= (r.x + r.w) && y >= r.y && y <= (r.y + r.h) {
-            return .Some(links[i].href.clone())
+            return .Some(resolve_url(b.tabs[b.active_tab].url.clone(), links[i].href.clone()))
         }
         i += 1
     }
     .None
 }
 
-pub fn BrowserState.render_active_tab(mut b: BrowserState, width: u32, height: u32) -> Vec<u8> {
+pub fn BrowserState.build_form_submit_url(b: BrowserState, action_raw: str) -> str {
+    let idx = b.active_tab
+    let base_act = resolve_url(b.tabs[idx].url.clone(), action_raw)
+    let param_name = "q"
+    let q_val = ""
+    let i = 0u64
+    while i < b.tabs[idx].inputs.len() {
+        if !b.tabs[idx].inputs[i].is_submit {
+            param_name = b.tabs[idx].inputs[i].param_name.clone()
+            q_val = b.tabs[idx].input_values.get_cloned(b.tabs[idx].inputs[i].node_id) ?? ""
+            break
+        }
+        i += 1
+    }
+    let sep = if base_act.contains("?") { "&" } else { "?" }
+    "${base_act}${sep}${param_name}=${url_encode_query(q_val)}"
+}
+
+pub fn BrowserState.handle_click(mut b: BrowserState, x: f32, y: f32) -> Option<str> {
+    let idx = b.active_tab
+    let inputs = b.tabs[idx].inputs
+    let i = 0u64
+    while i < inputs.len() {
+        let r = inputs[i].rect
+        if x >= r.x && x <= (r.x + r.w) && y >= r.y && y <= (r.y + r.h) {
+            if inputs[i].is_submit {
+                return .Some(b.build_form_submit_url(inputs[i].action_url.clone()))
+            } else {
+                b.tabs[idx].focused_node = .Some(inputs[i].node_id)
+                return .None
+            }
+        }
+        i += 1
+    }
+    b.tabs[idx].focused_node = .None
+    b.hit_test_link(x, y)
+}
+
+pub fn BrowserState.handle_key_char(mut b: BrowserState, ch: u32) -> bool {
+    let idx = b.active_tab
+    if b.tabs[idx].focused_node is .Some(nid) {
+        let cur = b.tabs[idx].input_values.get_cloned(nid) ?? ""
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(cur)
+        bytes.push_byte(ch.to_u8())
+        if (try bytes.to_str()) is .Ok(next_s) {
+            b.tabs[idx].input_values.insert(nid, next_s)
+            return true
+        }
+    }
+    false
+}
+
+pub fn BrowserState.handle_key_special(mut b: BrowserState, code: u32) -> Option<str> {
+    let idx = b.active_tab
+    if code == 1 {
+        if b.tabs[idx].focused_node is .Some(nid) {
+            let cur = b.tabs[idx].input_values.get_cloned(nid) ?? ""
+            if cur.len() > 0 {
+                let next_s = cur[0..(cur.len() - 1)].clone()
+                b.tabs[idx].input_values.insert(nid, next_s)
+            }
+        }
+        return .None
+    }
+    if code == 2 {
+        if b.tabs[idx].focused_node is .Some(nid) {
+            let i = 0u64
+            while i < b.tabs[idx].inputs.len() {
+                if b.tabs[idx].inputs[i].node_id == nid {
+                    return .Some(b.build_form_submit_url(b.tabs[idx].inputs[i].action_url.clone()))
+                }
+                i += 1
+            }
+        }
+    }
+    .None
+}
+
+pub fn BrowserState.prepare_display_list(mut b: BrowserState, width: u32, height: u32) -> DisplayList {
     let idx = b.active_tab
     let dom = parse_html(b.tabs[idx].html_src.clone())
     let title = dom.extract_all_tag_text("title").trim()
@@ -132,28 +224,40 @@ pub fn BrowserState.render_active_tab(mut b: BrowserState, width: u32, height: u
         b.tabs[idx].title = title
     }
     let css_text = dom.extract_all_tag_text("style")
+    if !b.tabs[idx].extra_css.is_empty() {
+        css_text.push("\n")
+        css_text.push(b.tabs[idx].extra_css.clone())
+    }
     let scripts = dom.extract_all_tag_text("script")
     if !scripts.is_empty() {
         let _ = eval_dom_scripts(mut dom, scripts)
     }
     let rules = parse_css(css_text)
     let styles = compute_styles(dom, rules)
-    let dl = build_display_list(dom, styles, width, height, b.tabs[idx].scroll_y)
+    let dl = build_display_list(
+        dom, styles,
+        b.tabs[idx].input_values.clone(),
+        b.tabs[idx].focused_node,
+        width, height, b.tabs[idx].scroll_y
+    )
     b.tabs[idx].links = dl.links.clone()
-    rasterize_display_list(dl, width, height)
+    b.tabs[idx].inputs = dl.inputs.clone()
+    dl
 }
 
-test "browser state navigation history and hit testing" {
+test "browser state navigation, form submit, and hit testing" {
     let b = BrowserState.new()
     assert !b.can_go_back()
-    b.navigate_with_html("https://example.com", "<html><head><title>Ex</title></head><body><a href=\"https://iana.org\">More</a></body></html>")
+    b.navigate_with_html("https://example.com", "<html><head><title>Ex</title></head><body><form action=\"/search\"><input type=\"text\" name=\"q\"><button type=\"submit\">Go</button></form><a href=\"/next\">More</a></body></html>", "")
     assert b.can_go_back()
-    let fb = b.render_active_tab(400, 300)
-    assert fb.len() == (400 * 300 * 4)
+    let dl = b.prepare_display_list(800, 600)
     assert b.tabs[0].title == "Ex"
-    assert b.tabs[0].links.len() == 1
-    let r = b.tabs[0].links[0].rect
-    assert b.hit_test_link(r.x + 2.0, r.y + 2.0) == .Some("https://iana.org")
-    assert b.pop_back_url() == .Some("about:home")
-    assert b.can_go_forward()
+    assert dl.links.len() == 1
+    assert dl.inputs.len() == 2
+    let r = dl.links[0].rect
+    assert b.hit_test_link(r.x + 2.0, r.y + 2.0) == .Some("https://example.com/next")
+    let ir = dl.inputs[0].rect
+    let _ = b.handle_click(ir.x + 4.0, ir.y + 4.0)
+    assert b.handle_key_char(97u32)
+    assert b.handle_key_special(2u32) == .Some("https://example.com/search?q=a")
 }

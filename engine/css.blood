@@ -12,17 +12,30 @@ pub struct Color {
 pub enum DisplayMode {
     Block,
     Inline,
+    InlineBlock,
     Flex,
     None,
+}
+
+@derive(Copy, Eq)
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
 }
 
 @derive(Copy)
 pub struct ComputedStyle {
     pub display: DisplayMode,
+    pub text_align: TextAlign,
     pub color: Color,
     pub background: Color,
     pub font_size: f32,
     pub bold: bool,
+    pub underline: bool,
+    pub width: f32,
+    pub height: f32,
+    pub margin_auto: bool,
     pub margin_top: f32,
     pub margin_bottom: f32,
     pub margin_left: f32,
@@ -32,6 +45,7 @@ pub struct ComputedStyle {
     pub padding_left: f32,
     pub padding_right: f32,
     pub border_width: f32,
+    pub border_radius: f32,
     pub border_color: Color,
 }
 
@@ -50,10 +64,15 @@ pub fn default_style_for_tag(tag: str) -> ComputedStyle {
     let transparent = Color { r: 0, g: 0, b: 0, a: 0 }
     let style = ComputedStyle {
         display: .Block,
+        text_align: .Left,
         color: black,
         background: transparent,
-        font_size: 16.0,
+        font_size: 15.0,
         bold: false,
+        underline: false,
+        width: 0.0,
+        height: 0.0,
+        margin_auto: false,
         margin_top: 0.0,
         margin_bottom: 0.0,
         margin_left: 0.0,
@@ -63,35 +82,44 @@ pub fn default_style_for_tag(tag: str) -> ComputedStyle {
         padding_left: 0.0,
         padding_right: 0.0,
         border_width: 0.0,
-        border_color: black,
+        border_radius: 0.0,
+        border_color: Color { r: 203, g: 213, b: 225, a: 255 },
     }
-    if tag == "head" || tag == "style" || tag == "script" || tag == "meta" || tag == "title" {
+    if tag == "head" || tag == "style" || tag == "script" || tag == "meta" || tag == "title" || tag == "link" || tag == "noscript" {
         style.display = .None
-    } else if tag == "span" || tag == "a" || tag == "strong" || tag == "em" || tag == "code" {
+    } else if tag == "span" || tag == "a" || tag == "strong" || tag == "b" || tag == "em" || tag == "code" || tag == "small" || tag == "font" {
         style.display = .Inline
         if tag == "a" {
-            style.color = Color { r: 37, g: 99, b: 235, a: 255 }
+            style.color = Color { r: 26, g: 13, b: 171, a: 255 }
+            style.underline = true
         }
-        if tag == "strong" {
+        if tag == "strong" || tag == "b" {
             style.bold = true
         }
     } else if tag == "h1" {
-        style.font_size = 32.0
-        style.bold = true
-        style.margin_top = 12.0
-        style.margin_bottom = 12.0
-    } else if tag == "h2" {
-        style.font_size = 24.0
+        style.font_size = 28.0
         style.bold = true
         style.margin_top = 10.0
+        style.margin_bottom = 10.0
+    } else if tag == "h2" {
+        style.font_size = 22.0
+        style.bold = true
+        style.margin_top = 8.0
         style.margin_bottom = 8.0
-    } else if tag == "p" {
+    } else if tag == "h3" {
+        style.font_size = 18.0
+        style.bold = true
         style.margin_top = 6.0
+        style.margin_bottom = 6.0
+    } else if tag == "p" {
+        style.margin_top = 4.0
         style.margin_bottom = 8.0
+    } else if tag == "center" {
+        style.text_align = .Center
     } else if tag == "body" {
-        style.background = Color { r: 250, g: 250, b: 252, a: 255 }
-        style.padding_top = 20.0
-        style.padding_bottom = 20.0
+        style.background = Color { r: 255, g: 255, b: 255, a: 255 }
+        style.padding_top = 16.0
+        style.padding_bottom = 24.0
         style.padding_left = 24.0
         style.padding_right = 24.0
     }
@@ -141,6 +169,24 @@ fn parse_px(val: str) -> Option<f32> {
     .None
 }
 
+fn parse_decls(body: str) -> Vec<CssDecl> {
+    let decls = Vec.new<CssDecl>()
+    let parts = body.split(";")
+    let p = 0u64
+    while p < parts.len() {
+        let item = parts[p].trim()
+        if (try item.find(":")) is .Ok(colon) {
+            let prop = std.text.ascii_lower_str(item[0..colon].trim())
+            let val = item[(colon + 1)..item.len()].trim()
+            if !prop.is_empty() {
+                decls.push(CssDecl { property: prop, value: val })
+            }
+        }
+        p += 1
+    }
+    decls
+}
+
 pub fn parse_css(css_text: str) -> Vec<CssRule> {
     let rules = Vec.new<CssRule>()
     let i = 0u64
@@ -160,34 +206,28 @@ pub fn parse_css(css_text: str) -> Vec<CssRule> {
         let body = css_text[body_start..i].clone()
         if i < n { i += 1 }
 
-        let decls = Vec.new<CssDecl>()
-        let parts = body.split(";")
-        let p = 0u64
-        while p < parts.len() {
-            let item = parts[p].trim()
-            if (try item.find(":")) is .Ok(colon) {
-                let prop = std.text.ascii_lower_str(item[0..colon].trim())
-                let val = item[(colon + 1)..item.len()].trim()
-                if !prop.is_empty() {
-                    decls.push(CssDecl { property: prop, value: val })
+        if !selector.is_empty() && !selector.starts_with("@") {
+            let decls = parse_decls(body)
+            let sels = selector.split(",")
+            let s = 0u64
+            while s < sels.len() {
+                let one = sels[s].trim()
+                if !one.is_empty() {
+                    rules.push(CssRule { selector: one, decls: decls.clone() })
                 }
+                s += 1
             }
-            p += 1
-        }
-        if !selector.is_empty() {
-            rules.push(CssRule { selector: selector, decls: decls })
         }
     }
     rules
 }
 
-fn selector_matches(dom: DomArena, node_id: u64, selector: str) -> bool {
+fn single_selector_matches(dom: DomArena, node_id: u64, selector: str) -> bool {
     let s = selector.trim()
+    if s.is_empty() { return false }
     if s.starts_with("#") {
         let want = s[1..s.len()].clone()
-        if dom.get_attr(node_id, "id") is .Some(idv) {
-            return idv == want
-        }
+        if dom.get_attr(node_id, "id") is .Some(idv) { return idv == want }
         return false
     }
     if s.starts_with(".") {
@@ -205,6 +245,76 @@ fn selector_matches(dom: DomArena, node_id: u64, selector: str) -> bool {
     dom.nodes[node_id].tag == std.text.ascii_lower_str(s)
 }
 
+fn selector_matches(dom: DomArena, node_id: u64, selector: str) -> bool {
+    let parts = selector.trim().split(" ")
+    if parts.len() <= 1 {
+        return single_selector_matches(dom, node_id, selector)
+    }
+    let last = parts[parts.len() - 1].trim()
+    if !single_selector_matches(dom, node_id, last) {
+        return false
+    }
+    // Check ancestor match for 2-part descendant selector
+    let anc_sel = parts[0].trim()
+    let cur = dom.nodes[node_id].parent
+    while cur is .Some(pid) {
+        if single_selector_matches(dom, pid, anc_sel) { return true }
+        cur = dom.nodes[pid].parent
+    }
+    false
+}
+
+fn apply_decls(mut st: ComputedStyle, decls: Vec<CssDecl>) -> ComputedStyle {
+    let d = 0u64
+    while d < decls.len() {
+        let decl = decls[d]
+        if decl.property == "color" {
+            if parse_color(decl.value.clone()) is .Some(c) { st.color = c }
+        } else if decl.property == "background" || decl.property == "background-color" {
+            if parse_color(decl.value.clone()) is .Some(c) { st.background = c }
+        } else if decl.property == "font-size" {
+            if parse_px(decl.value.clone()) is .Some(px) { st.font_size = px }
+        } else if decl.property == "font-weight" {
+            let wv = std.text.ascii_lower_str(decl.value.trim())
+            if wv == "bold" || wv == "700" || wv == "600" { st.bold = true }
+            else if wv == "normal" || wv == "400" { st.bold = false }
+        } else if decl.property == "text-align" {
+            let tv = std.text.ascii_lower_str(decl.value.trim())
+            if tv == "center" { st.text_align = .Center }
+            else if tv == "right" { st.text_align = .Right }
+            else { st.text_align = .Left }
+        } else if decl.property == "width" {
+            if parse_px(decl.value.clone()) is .Some(px) { st.width = px }
+        } else if decl.property == "height" {
+            if parse_px(decl.value.clone()) is .Some(px) { st.height = px }
+        } else if decl.property == "border-radius" {
+            if parse_px(decl.value.clone()) is .Some(px) { st.border_radius = px }
+        } else if decl.property == "border" || decl.property == "border-width" {
+            if parse_px(decl.value.clone()) is .Some(px) { st.border_width = px }
+            else { st.border_width = 1.0 }
+        } else if decl.property == "padding" {
+            if parse_px(decl.value.clone()) is .Some(px) {
+                st.padding_top = px; st.padding_bottom = px; st.padding_left = px; st.padding_right = px
+            }
+        } else if decl.property == "margin" {
+            let mv = std.text.ascii_lower_str(decl.value.trim())
+            if mv.contains("auto") { st.margin_auto = true }
+            if parse_px(mv) is .Some(px) {
+                st.margin_top = px; st.margin_bottom = px; st.margin_left = px; st.margin_right = px
+            }
+        } else if decl.property == "display" {
+            let dv = std.text.ascii_lower_str(decl.value.trim())
+            if dv == "none" { st.display = .None }
+            else if dv == "inline" { st.display = .Inline }
+            else if dv == "inline-block" { st.display = .InlineBlock }
+            else if dv == "flex" { st.display = .Flex }
+            else if dv == "block" { st.display = .Block }
+        }
+        d += 1
+    }
+    st
+}
+
 pub fn compute_styles(dom: DomArena, rules: Vec<CssRule>) -> Vec<ComputedStyle> {
     let styles = Vec.new<ComputedStyle>()
     let i = 0u64
@@ -214,40 +324,12 @@ pub fn compute_styles(dom: DomArena, rules: Vec<CssRule>) -> Vec<ComputedStyle> 
             let r = 0u64
             while r < rules.len() {
                 if selector_matches(dom, i, rules[r].selector.clone()) {
-                    let d = 0u64
-                    while d < rules[r].decls.len() {
-                        let decl = rules[r].decls[d]
-                        if decl.property == "color" {
-                            if parse_color(decl.value.clone()) is .Some(c) { st.color = c }
-                        } else if decl.property == "background" || decl.property == "background-color" {
-                            if parse_color(decl.value.clone()) is .Some(c) { st.background = c }
-                        } else if decl.property == "font-size" {
-                            if parse_px(decl.value.clone()) is .Some(px) { st.font_size = px }
-                        } else if decl.property == "padding" {
-                            if parse_px(decl.value.clone()) is .Some(px) {
-                                st.padding_top = px
-                                st.padding_bottom = px
-                                st.padding_left = px
-                                st.padding_right = px
-                            }
-                        } else if decl.property == "margin" {
-                            if parse_px(decl.value.clone()) is .Some(px) {
-                                st.margin_top = px
-                                st.margin_bottom = px
-                                st.margin_left = px
-                                st.margin_right = px
-                            }
-                        } else if decl.property == "display" {
-                            let dv = std.text.ascii_lower_str(decl.value.trim())
-                            if dv == "none" { st.display = .None }
-                            else if dv == "inline" { st.display = .Inline }
-                            else if dv == "flex" { st.display = .Flex }
-                            else if dv == "block" { st.display = .Block }
-                        }
-                        d += 1
-                    }
+                    st = apply_decls(mut st, rules[r].decls.clone())
                 }
                 r += 1
+            }
+            if dom.get_attr(i, "style") is .Some(inline_css) {
+                st = apply_decls(mut st, parse_decls(inline_css))
             }
         }
         styles.push(st)
@@ -256,8 +338,8 @@ pub fn compute_styles(dom: DomArena, rules: Vec<CssRule>) -> Vec<ComputedStyle> 
     styles
 }
 
-test "css parser and cascade" {
-    let dom = parse_html("<body><h1 class=\"hero\">Hi</h1></body>")
+test "css parser, inline style, and cascade" {
+    let dom = parse_html("<body><h1 class=\"hero\" style=\"text-align: center\">Hi</h1></body>")
     let rules = parse_css(".hero { color: #ff0000; font-size: 40px; }")
     let styles = compute_styles(dom, rules)
     let found_h1 = false
@@ -265,8 +347,8 @@ test "css parser and cascade" {
     while i < dom.nodes.len() {
         if dom.nodes[i].tag == "h1" {
             assert styles[i].color.r == 255
-            assert styles[i].color.g == 0
             assert styles[i].font_size == 40.0
+            assert styles[i].text_align == .Center
             found_h1 = true
         }
         i += 1

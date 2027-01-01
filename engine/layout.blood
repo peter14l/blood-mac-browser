@@ -13,65 +13,94 @@ pub struct LinkHitbox {
     pub href: str,
 }
 
+pub struct InputHitbox {
+    pub rect: Rect,
+    pub node_id: u64,
+    pub is_submit: bool,
+    pub action_url: str,
+    pub param_name: str,
+}
+
 pub enum DisplayCmd {
-    FillRect { rect: Rect, color: Color },
-    DrawText { x: f32, y: f32, text: str, color: Color, scale: u32 },
+    FillRect { rect: Rect, color: Color, radius: f32 },
+    StrokeRect { rect: Rect, color: Color, line_w: f32, radius: f32 },
+    DrawText { rect: Rect, text: str, color: Color, font_size: f32, bold: bool, underline: bool },
+    DrawImage { rect: Rect, src: str },
 }
 
 pub struct DisplayList {
     pub cmds: Vec<DisplayCmd>,
     pub links: Vec<LinkHitbox>,
+    pub inputs: Vec<InputHitbox>,
+}
+
+fn find_ancestor_form_action(dom: DomArena, node_id: u64) -> str {
+    let cur = dom.nodes[node_id].parent
+    while cur is .Some(pid) {
+        if dom.nodes[pid].kind == .Element && dom.nodes[pid].tag == "form" {
+            if dom.get_attr(pid, "action") is .Some(act) {
+                return act
+            }
+            return "/search"
+        }
+        cur = dom.nodes[pid].parent
+    }
+    "/search"
 }
 
 fn layout_node(
     dom: DomArena,
     styles: Vec<ComputedStyle>,
+    input_values: Map<u64, str>,
+    focused_node: Option<u64>,
     node_id: u64,
     x: f32,
     y: f32,
     avail_w: f32,
     inherit_color: Color,
+    inherit_size: f32,
+    inherit_bold: bool,
+    inherit_underline: bool,
+    inherit_align: TextAlign,
     inherit_href: str,
     mut dl: DisplayList,
 ) -> f32 {
     let cur_y = y
     let node = dom.nodes[node_id]
+
     if node.kind == .Text {
-        let scale = 2u32
-        let char_w = 6.0 * scale.to_f32()
-        let line_h = 10.0 * scale.to_f32()
-        let max_chars = ((avail_w / char_w).to_u64())
-        let step = if max_chars > 4 { max_chars } else { 20 }
-        let idx = 0u64
         let txt = node.text.clone()
-        while idx < txt.len() {
-            let end = idx + step
-            if end > txt.len() { end = txt.len() }
-            end = txt.floor_char_boundary(end)
-            if end <= idx { break }
-            let line = txt[idx..end].clone()
-            let line_w = line.len().to_f32() * char_w
-            dl.cmds.push(DisplayCmd.DrawText {
-                x: x,
-                y: cur_y,
-                text: line,
-                color: inherit_color,
-                scale: scale,
-            })
-            if !inherit_href.is_empty() {
-                dl.cmds.push(DisplayCmd.FillRect {
-                    rect: Rect { x: x, y: cur_y + 15.0, w: line_w, h: 1.5 },
-                    color: inherit_color,
-                })
-                dl.links.push(LinkHitbox {
-                    rect: Rect { x: x, y: cur_y, w: line_w, h: line_h },
-                    href: inherit_href.clone(),
-                })
-            }
-            cur_y += line_h
-            idx = end
+        if txt.is_empty() { return cur_y }
+        let avg_cw = inherit_size * 0.52
+        let chars_per_line = (avail_w / avg_cw).to_u64()
+        let line_cap = if chars_per_line > 8 { chars_per_line } else { 20 }
+        let est_lines = ((txt.len() + line_cap - 1) / line_cap).to_f32()
+        let est_h = est_lines * (inherit_size * 1.42)
+        let est_w = txt.len().to_f32() * avg_cw
+        if est_w > avail_w { est_w = avail_w }
+
+        let draw_x = x
+        if inherit_align == .Center && est_w < avail_w {
+            draw_x = x + ((avail_w - est_w) * 0.5)
+        } else if inherit_align == .Right && est_w < avail_w {
+            draw_x = x + (avail_w - est_w)
         }
-        return cur_y
+
+        dl.cmds.push(DisplayCmd.DrawText {
+            rect: Rect { x: draw_x, y: cur_y, w: avail_w, h: est_h + 4.0 },
+            text: txt,
+            color: inherit_color,
+            font_size: inherit_size,
+            bold: inherit_bold,
+            underline: inherit_underline,
+        })
+        if !inherit_href.is_empty() {
+            dl.links.push(LinkHitbox {
+                rect: Rect { x: draw_x, y: cur_y, w: est_w, h: est_h + 4.0 },
+                href: inherit_href.clone(),
+            })
+        }
+        return cur_y + est_h + 4.0
     }
 
     let st = styles[node_id]
@@ -86,9 +115,102 @@ fn layout_node(
         }
     }
 
+    let box_w = if st.width > 0.0 && st.width < avail_w { st.width } else { avail_w - st.margin_left - st.margin_right }
     let box_x = x + st.margin_left
+    if st.margin_auto && box_w < avail_w {
+        box_x = x + ((avail_w - box_w) * 0.5)
+    }
     let box_y = cur_y + st.margin_top
-    let box_w = avail_w - st.margin_left - st.margin_right
+
+    if node.kind == .Element && node.tag == "hr" {
+        dl.cmds.push(DisplayCmd.FillRect {
+            rect: Rect { x: box_x, y: box_y + 6.0, w: box_w, h: 1.0 },
+            color: Color { r: 226, g: 232, b: 240, a: 255 },
+            radius: 0.0,
+        })
+        return box_y + 14.0 + st.margin_bottom
+    }
+
+    if node.kind == .Element && node.tag == "img" {
+        let iw = if st.width > 0.0 { st.width } else { 220.0 }
+        let ih = if st.height > 0.0 { st.height } else { 80.0 }
+        let ix = if inherit_align == .Center && iw < avail_w { x + ((avail_w - iw) * 0.5) } else { box_x }
+        if dom.get_attr(node_id, "src") is .Some(src) {
+            dl.cmds.push(DisplayCmd.DrawImage {
+                rect: Rect { x: ix, y: box_y, w: iw, h: ih },
+                src: src,
+            })
+            return box_y + ih + 8.0 + st.margin_bottom
+        }
+        return cur_y
+    }
+
+    if node.kind == .Element && (node.tag == "input" || node.tag == "button") {
+        let itype = std.text.ascii_lower_str(dom.get_attr(node_id, "type") ?? (if node.tag == "button" { "submit" } else { "text" }))
+        if itype == "hidden" { return cur_y }
+        let is_sub = (itype == "submit" || node.tag == "button")
+        let ctrl_w = if is_sub { 120.0 } else { if box_w > 460.0 { 460.0 } else { box_w } }
+        let ctrl_h = 36.0
+        let ctrl_x = if inherit_align == .Center && ctrl_w < avail_w { x + ((avail_w - ctrl_w) * 0.5) } else { box_x }
+        let act = find_ancestor_form_action(dom, node_id)
+        let pname = dom.get_attr(node_id, "name") ?? "q"
+
+        if is_sub {
+            let label = dom.get_attr(node_id, "value") ?? ""
+            if label.is_empty() {
+                dom.collect_text(node_id, mut label)
+            }
+            if label.is_empty() { label = "Search" }
+            dl.cmds.push(DisplayCmd.FillRect {
+                rect: Rect { x: ctrl_x, y: box_y + 4.0, w: ctrl_w, h: ctrl_h },
+                color: Color { r: 37, g: 99, b: 235, a: 255 },
+                radius: 8.0,
+            })
+            dl.cmds.push(DisplayCmd.DrawText {
+                rect: Rect { x: ctrl_x + 16.0, y: box_y + 12.0, w: ctrl_w - 32.0, h: 24.0 },
+                text: label,
+                color: Color { r: 255, g: 255, b: 255, a: 255 },
+                font_size: 14.0,
+                bold: true,
+                underline: false,
+            })
+        } else {
+            let val = input_values.get_cloned(node_id) ?? (dom.get_attr(node_id, "value") ?? "")
+            let ph = dom.get_attr(node_id, "placeholder") ?? "Type here..."
+            let is_foc = if focused_node is .Some(fid) { fid == node_id } else { false }
+            let border_col = if is_foc { Color { r: 37, g: 99, b: 235, a: 255 } } else { Color { r: 203, g: 213, b: 225, a: 255 } }
+            let show_txt = if val.is_empty() { ph } else { val }
+            let txt_col = if val.is_empty() { Color { r: 148, g: 163, b: 184, a: 255 } } else { Color { r: 15, g: 23, b: 42, a: 255 } }
+            dl.cmds.push(DisplayCmd.FillRect {
+                rect: Rect { x: ctrl_x, y: box_y + 4.0, w: ctrl_w, h: ctrl_h },
+                color: Color { r: 255, g: 255, b: 255, a: 255 },
+                radius: 18.0,
+            })
+            dl.cmds.push(DisplayCmd.StrokeRect {
+                rect: Rect { x: ctrl_x, y: box_y + 4.0, w: ctrl_w, h: ctrl_h },
+                color: border_col,
+                line_w: if is_foc { 2.0 } else { 1.0 },
+                radius: 18.0,
+            })
+            dl.cmds.push(DisplayCmd.DrawText {
+                rect: Rect { x: ctrl_x + 14.0, y: box_y + 12.0, w: ctrl_w - 28.0, h: 24.0 },
+                text: show_txt,
+                color: txt_col,
+                font_size: 14.0,
+                bold: false,
+                underline: false,
+            })
+        }
+        dl.inputs.push(InputHitbox {
+            rect: Rect { x: ctrl_x, y: box_y + 4.0, w: ctrl_w, h: ctrl_h },
+            node_id: node_id,
+            is_submit: is_sub,
+            action_url: act,
+            param_name: pname,
+        })
+        return box_y + ctrl_h + 10.0 + st.margin_bottom
+    }
+
     let content_x = box_x + st.padding_left
     cur_y = box_y + st.padding_top
     let content_w = if box_w > (st.padding_left + st.padding_right) {
@@ -97,21 +219,20 @@ fn layout_node(
         box_w
     }
 
-    if node.kind == .Element && node.tag == "hr" {
-        dl.cmds.push(DisplayCmd.FillRect {
-            rect: Rect { x: box_x, y: box_y + 4.0, w: box_w, h: 1.5 },
-            color: Color { r: 203, g: 213, b: 225, a: 255 },
-        })
-        return box_y + 10.0 + st.margin_bottom
-    }
-
     let bg_cmd_idx = dl.cmds.len()
     if st.background.a > 0 {
         dl.cmds.push(DisplayCmd.FillRect {
             rect: Rect { x: box_x, y: box_y, w: box_w, h: 0.0 },
             color: st.background,
+            radius: st.border_radius,
         })
     }
+
+    let next_color = if node.kind == .Element { st.color } else { inherit_color }
+    let next_size = if node.kind == .Element { st.font_size } else { inherit_size }
+    let next_bold = if node.kind == .Element { st.bold || inherit_bold } else { inherit_bold }
+    let next_ul = if node.kind == .Element { st.underline || inherit_underline } else { inherit_underline }
+    let next_align = if node.kind == .Element && st.text_align != .Left { st.text_align } else { inherit_align }
 
     if st.display == .Flex && node.children.len() > 0 {
         let count = node.children.len().to_f32()
@@ -121,7 +242,7 @@ fn layout_node(
         while c < node.children.len() {
             let cid = node.children[c]
             let cx = content_x + (c.to_f32() * child_w)
-            let end_y = layout_node(dom, styles, cid, cx, cur_y, child_w, st.color, href.clone(), mut dl)
+            let end_y = layout_node(dom, styles, input_values, focused_node, cid, cx, cur_y, child_w, next_color, next_size, next_bold, next_ul, next_align, href.clone(), mut dl)
             if end_y > max_y { max_y = end_y }
             c += 1
         }
@@ -130,7 +251,7 @@ fn layout_node(
         let c = 0u64
         while c < node.children.len() {
             let cid = node.children[c]
-            cur_y = layout_node(dom, styles, cid, content_x, cur_y, content_w, st.color, href.clone(), mut dl)
+            cur_y = layout_node(dom, styles, input_values, focused_node, cid, content_x, cur_y, content_w, next_color, next_size, next_bold, next_ul, next_align, href.clone(), mut dl)
             c += 1
         }
     }
@@ -140,110 +261,50 @@ fn layout_node(
         dl.cmds[bg_cmd_idx] = DisplayCmd.FillRect {
             rect: Rect { x: box_x, y: box_y, w: box_w, h: if total_h > 0.0 { total_h } else { 24.0 } },
             color: st.background,
+            radius: st.border_radius,
         }
+    }
+    if st.border_width > 0.0 && total_h > 0.0 {
+        dl.cmds.push(DisplayCmd.StrokeRect {
+            rect: Rect { x: box_x, y: box_y, w: box_w, h: total_h },
+            color: st.border_color,
+            line_w: st.border_width,
+            radius: st.border_radius,
+        })
     }
 
     box_y + total_h + st.margin_bottom
 }
 
-pub fn build_display_list(dom: DomArena, styles: Vec<ComputedStyle>, viewport_w: u32, viewport_h: u32, scroll_y: f32) -> DisplayList {
-    let dl = DisplayList { cmds: Vec.new<DisplayCmd>(), links: Vec.new<LinkHitbox>() }
-    dl.cmds.push(DisplayCmd.FillRect {
-        rect: Rect { x: 0.0, y: 0.0, w: viewport_w.to_f32(), h: viewport_h.to_f32() },
-        color: Color { r: 250, g: 250, b: 252, a: 255 },
-    })
+pub fn build_display_list(
+    dom: DomArena,
+    styles: Vec<ComputedStyle>,
+    input_values: Map<u64, str>,
+    focused_node: Option<u64>,
+    viewport_w: u32,
+    viewport_h: u32,
+    scroll_y: f32,
+) -> DisplayList {
+    let dl = DisplayList {
+        cmds: Vec.new<DisplayCmd>(),
+        links: Vec.new<LinkHitbox>(),
+        inputs: Vec.new<InputHitbox>(),
+    }
+    let _ = viewport_h
     let default_ink = Color { r: 24, g: 24, b: 27, a: 255 }
-    let _end_y = layout_node(dom, styles, 0, 0.0, 0.0 - scroll_y, viewport_w.to_f32(), default_ink, "", mut dl)
+    let _end_y = layout_node(
+        dom, styles, input_values, focused_node,
+        0, 0.0, 0.0 - scroll_y, viewport_w.to_f32(),
+        default_ink, 15.0, false, false, .Left, "", mut dl
+    )
     dl
 }
 
-pub fn rasterize_display_list(dl: DisplayList, width: u32, height: u32) -> Vec<u8> {
-    let total_bytes = (width.to_u64() * height.to_u64() * 4)
-    let fb = Vec.filled<u8>(total_bytes, 255u8)
-    let w_i = width.to_i32()
-    let h_i = height.to_i32()
-
-    let i = 0u64
-    while i < dl.cmds.len() {
-        match dl.cmds[i] {
-            .FillRect { rect, color } => {
-                let x0 = rect.x.to_i32()
-                let y0 = rect.y.to_i32()
-                let x1 = (rect.x + rect.w).to_i32()
-                let y1 = (rect.y + rect.h).to_i32()
-                if x0 < 0 { x0 = 0 }
-                if y0 < 0 { y0 = 0 }
-                if x1 > w_i { x1 = w_i }
-                if y1 > h_i { y1 = h_i }
-                let py = y0
-                while py < y1 {
-                    let px = x0
-                    while px < x1 {
-                        let off = ((py.to_u64() * width.to_u64()) + px.to_u64()) * 4
-                        fb[off] = color.r
-                        fb[off + 1] = color.g
-                        fb[off + 2] = color.b
-                        fb[off + 3] = color.a
-                        px += 1
-                    }
-                    py += 1
-                }
-            }
-            .DrawText { x, y, text, color, scale } => {
-                let base_x = x.to_i32()
-                let base_y = y.to_i32()
-                let sc = scale.to_i32()
-                let ci = 0u64
-                while ci < text.len() {
-                    let ch = text.byte(ci)
-                    let gx = base_x + (ci.to_i32() * 6 * sc)
-                    if gx + (5 * sc) >= 0 && gx < w_i {
-                        let r = 0u32
-                        while r < 7 {
-                            let bits = font_glyph_row(ch, r)
-                            let col = 0u32
-                            while col < 5 {
-                                if ((bits >> (4u32 - col).to_u8()) & 1u8) != 0u8 {
-                                    let sy = 0i32
-                                    while sy < sc {
-                                        let py = base_y + (r.to_i32() * sc) + sy
-                                        if py >= 0 && py < h_i {
-                                            let sx = 0i32
-                                            while sx < sc {
-                                                let px = gx + (col.to_i32() * sc) + sx
-                                                if px >= 0 && px < w_i {
-                                                    let off = ((py.to_u64() * width.to_u64()) + px.to_u64()) * 4
-                                                    fb[off] = color.r
-                                                    fb[off + 1] = color.g
-                                                    fb[off + 2] = color.b
-                                                    fb[off + 3] = color.a
-                                                }
-                                                sx += 1
-                                            }
-                                        }
-                                        sy += 1
-                                    }
-                                }
-                                col += 1
-                            }
-                            r += 1
-                        }
-                    }
-                    ci += 1
-                }
-            }
-        }
-        i += 1
-    }
-    fb
-}
-
-test "layout collects link hitboxes and rasterizes" {
-    let dom = parse_html("<body><h1>Blood</h1><a href=\"https://example.com\">Click</a></body>")
+test "layout emits inputs, links, and text commands" {
+    let dom = parse_html("<body><form action=\"/search\"><input type=\"text\" name=\"q\"><button type=\"submit\">Go</button></form><a href=\"https://example.com\">Click</a></body>")
     let styles = compute_styles(dom, Vec.new<CssRule>())
-    let dl = build_display_list(dom, styles, 320, 200, 0.0)
+    let dl = build_display_list(dom, styles, Map.new<u64, str>(), .None, 800, 600, 0.0)
+    assert dl.inputs.len() == 2
     assert dl.links.len() == 1
     assert dl.links[0].href == "https://example.com"
-    let fb = rasterize_display_list(dl, 320, 200)
-    assert fb.len() == (320 * 200 * 4)
 }

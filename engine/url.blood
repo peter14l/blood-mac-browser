@@ -70,6 +70,41 @@ pub fn parse_url(raw: str) -> ParsedUrl {
     }
 }
 
+pub fn resolve_url(base_raw: str, rel_raw: str) -> str {
+    let rel = rel_raw.trim()
+    if rel.starts_with("http://") || rel.starts_with("https://") || rel.starts_with("about:") {
+        return rel
+    }
+    let base = parse_url(base_raw)
+    if rel.starts_with("//") {
+        return "${base.scheme}:${rel}"
+    }
+    if rel.starts_with("/") {
+        return "${base.scheme}://${base.host}${rel}"
+    }
+    if rel.starts_with("?") {
+        return "${base.scheme}://${base.host}${base.path}${rel}"
+    }
+    "${base.scheme}://${base.host}/${rel}"
+}
+
+pub fn url_encode_query(raw: str) -> str {
+    let out = ""
+    let i = 0u64
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 32 {
+            out.push("+")
+        } else if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 {
+            out.push(raw[i..(i + 1)].clone())
+        } else {
+            out.push("%20")
+        }
+        i += 1
+    }
+    out
+}
+
 test "parse about url" {
     let u = parse_url("about:home")
     assert u.scheme == "about"

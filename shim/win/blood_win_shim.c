@@ -2,11 +2,14 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <winhttp.h>
+#include <wincodec.h>
+#include <objbase.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "../blood_shim.h"
 
-#define TOOLBAR_H 40
+#define TOOLBAR_H 46
 #define ID_BTN_BACK 101
 #define ID_BTN_FWD  102
 #define ID_BTN_REL  103
@@ -26,29 +29,38 @@ typedef struct {
 static PendingEvent g_ev = {0};
 static HWND g_hwnd = NULL;
 static HWND g_edit_url = NULL;
+static HWND g_btn_back = NULL;
+static HWND g_btn_fwd = NULL;
+static HWND g_btn_rel = NULL;
 static HWND g_btn_go = NULL;
 static HWND g_btn_tab = NULL;
-static uint8_t* g_fb = NULL;
-static uint32_t g_fb_w = 0;
-static uint32_t g_fb_h = 0;
-static BOOL g_should_quit = FALSE;
+static HFONT g_ui_font = NULL;
+static WNDPROC g_orig_edit_proc = NULL;
 
-static void blit_framebuffer(HDC hdc) {
-    if (!g_fb || g_fb_w == 0 || g_fb_h == 0) return;
-    BITMAPINFO bmi;
-    ZeroMemory(&bmi, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = (LONG)g_fb_w;
-    bmi.bmiHeader.biHeight = -(LONG)g_fb_h;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    StretchDIBits(
-        hdc,
-        0, TOOLBAR_H, (int)g_fb_w, (int)g_fb_h,
-        0, 0, (int)g_fb_w, (int)g_fb_h,
-        g_fb, &bmi, DIB_RGB_COLORS, SRCCOPY
-    );
+static HDC g_mem_dc = NULL;
+static HBITMAP g_mem_bmp = NULL;
+static uint32_t g_canvas_w = 0;
+static uint32_t g_canvas_h = 0;
+static BOOL g_should_quit = FALSE;
+static HBRUSH g_toolbar_brush = NULL;
+
+static void trigger_url_nav(void) {
+    if (!g_edit_url) return;
+    wchar_t wbuf[2048];
+    GetWindowTextW(g_edit_url, wbuf, 2048);
+    WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, g_ev.url, sizeof(g_ev.url), NULL, NULL);
+    g_ev.kind = 2;
+}
+
+static LRESULT CALLBACK url_edit_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+    if (msg == WM_KEYDOWN && wparam == VK_RETURN) {
+        trigger_url_nav();
+        return 0;
+    }
+    if (msg == WM_CHAR && wparam == '\r') {
+        return 0;
+    }
+    return CallWindowProcW(g_orig_edit_proc, hwnd, msg, wparam, lparam);
 }
 
 static LRESULT CALLBACK blood_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -59,16 +71,11 @@ static LRESULT CALLBACK blood_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
             if (id == ID_BTN_FWD)  { g_ev.kind = 4; return 0; }
             if (id == ID_BTN_REL)  { g_ev.kind = 5; return 0; }
             if (id == ID_BTN_TAB)  { g_ev.kind = 6; return 0; }
-            if (id == ID_BTN_GO) {
-                wchar_t wbuf[2048];
-                GetWindowTextW(g_edit_url, wbuf, 2048);
-                WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, g_ev.url, sizeof(g_ev.url), NULL, NULL);
-                g_ev.kind = 2;
-                return 0;
-            }
+            if (id == ID_BTN_GO)   { trigger_url_nav(); return 0; }
             break;
         }
         case WM_LBUTTONDOWN: {
+            SetFocus(hwnd);
             int px = GET_X_LPARAM(lparam);
             int py = GET_Y_LPARAM(lparam);
             if (py >= TOOLBAR_H) {
@@ -78,19 +85,28 @@ static LRESULT CALLBACK blood_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
             }
             return 0;
         }
+        case WM_CHAR: {
+            if (GetFocus() == hwnd) {
+                uint32_t ch = (uint32_t)wparam;
+                if (ch == '\b') { g_ev.kind = 11; g_ev.w = 1; return 0; }
+                if (ch == '\r') { g_ev.kind = 11; g_ev.w = 2; return 0; }
+                if (ch >= 32 && ch < 127) { g_ev.kind = 10; g_ev.w = ch; return 0; }
+            }
+            break;
+        }
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wparam);
             g_ev.kind = 8;
-            g_ev.y = (float)(-delta / 3);
+            g_ev.y = (float)(-delta / 2);
             return 0;
         }
         case WM_SIZE: {
             uint32_t nw = LOWORD(lparam);
             uint32_t nh = HIWORD(lparam);
-            if (g_edit_url && nw > 220) {
-                MoveWindow(g_edit_url, 116, 8, (int)nw - 214, 24, TRUE);
-                MoveWindow(g_btn_go, (int)nw - 92, 6, 42, 28, TRUE);
-                MoveWindow(g_btn_tab, (int)nw - 44, 6, 36, 28, TRUE);
+            if (g_edit_url && nw > 240) {
+                MoveWindow(g_edit_url, 122, 10, (int)nw - 226, 26, TRUE);
+                MoveWindow(g_btn_go, (int)nw - 96, 8, 44, 30, TRUE);
+                MoveWindow(g_btn_tab, (int)nw - 46, 8, 36, 30, TRUE);
             }
             if (nw > 40 && nh > TOOLBAR_H + 20) {
                 g_ev.kind = 9;
@@ -102,12 +118,27 @@ static LRESULT CALLBACK blood_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
-            blit_framebuffer(hdc);
+            RECT cr;
+            GetClientRect(hwnd, &cr);
+            RECT bar = { 0, 0, cr.right, TOOLBAR_H };
+            if (g_toolbar_brush) FillRect(hdc, &bar, g_toolbar_brush);
+            HPEN sep = CreatePen(PS_SOLID, 1, RGB(226, 232, 240));
+            HGDIOBJ oldp = SelectObject(hdc, sep);
+            MoveToEx(hdc, 0, TOOLBAR_H - 1, NULL);
+            LineTo(hdc, cr.right, TOOLBAR_H - 1);
+            SelectObject(hdc, oldp);
+            DeleteObject(sep);
+            if (g_mem_dc && g_canvas_w > 0 && g_canvas_h > 0) {
+                BitBlt(hdc, 0, TOOLBAR_H, (int)g_canvas_w, (int)g_canvas_h, g_mem_dc, 0, 0, SRCCOPY);
+            }
             EndPaint(hwnd, &ps);
             return 0;
         }
         case WM_DESTROY:
-            if (g_fb) { free(g_fb); g_fb = NULL; }
+            if (g_mem_bmp) { DeleteObject(g_mem_bmp); g_mem_bmp = NULL; }
+            if (g_mem_dc)  { DeleteDC(g_mem_dc); g_mem_dc = NULL; }
+            if (g_ui_font) { DeleteObject(g_ui_font); g_ui_font = NULL; }
+            if (g_toolbar_brush) { DeleteObject(g_toolbar_brush); g_toolbar_brush = NULL; }
             g_should_quit = TRUE;
             PostQuitMessage(0);
             return 0;
@@ -118,22 +149,26 @@ static LRESULT CALLBACK blood_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
 }
 
 int32_t blood_shim_init(void) {
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    g_toolbar_brush = CreateSolidBrush(RGB(243, 244, 246));
+    g_ui_font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = blood_wnd_proc;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.lpszClassName = L"BloodBrowserWindow";
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
     RegisterClassExW(&wc);
     return 0;
 }
 
 BloodWindowHandle blood_window_create(const char* title_utf8, uint32_t width, uint32_t height) {
     wchar_t wtitle[256] = L"BloodBrowser";
-    if (title_utf8) {
-        MultiByteToWideChar(CP_UTF8, 0, title_utf8, -1, wtitle, 256);
-    }
+    if (title_utf8) MultiByteToWideChar(CP_UTF8, 0, title_utf8, -1, wtitle, 256);
     HINSTANCE hInst = GetModuleHandleW(NULL);
     g_hwnd = CreateWindowExW(
         0, L"BloodBrowserWindow", wtitle,
@@ -143,13 +178,23 @@ BloodWindowHandle blood_window_create(const char* title_utf8, uint32_t width, ui
         NULL, NULL, hInst, NULL
     );
     if (g_hwnd) {
-        CreateWindowW(L"BUTTON", L"<", WS_CHILD | WS_VISIBLE, 8, 6, 32, 28, g_hwnd, (HMENU)ID_BTN_BACK, hInst, NULL);
-        CreateWindowW(L"BUTTON", L">", WS_CHILD | WS_VISIBLE, 42, 6, 32, 28, g_hwnd, (HMENU)ID_BTN_FWD, hInst, NULL);
-        CreateWindowW(L"BUTTON", L"R", WS_CHILD | WS_VISIBLE, 76, 6, 32, 28, g_hwnd, (HMENU)ID_BTN_REL, hInst, NULL);
+        g_btn_back = CreateWindowW(L"BUTTON", L"<", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 10, 8, 32, 30, g_hwnd, (HMENU)ID_BTN_BACK, hInst, NULL);
+        g_btn_fwd  = CreateWindowW(L"BUTTON", L">", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 46, 8, 32, 30, g_hwnd, (HMENU)ID_BTN_FWD, hInst, NULL);
+        g_btn_rel  = CreateWindowW(L"BUTTON", L"R", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 82, 8, 32, 30, g_hwnd, (HMENU)ID_BTN_REL, hInst, NULL);
         g_edit_url = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"about:home",
-            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 116, 8, (int)width - 214, 24, g_hwnd, (HMENU)ID_EDIT_URL, hInst, NULL);
-        g_btn_go = CreateWindowW(L"BUTTON", L"Go", WS_CHILD | WS_VISIBLE, (int)width - 92, 6, 42, 28, g_hwnd, (HMENU)ID_BTN_GO, hInst, NULL);
-        g_btn_tab = CreateWindowW(L"BUTTON", L"+", WS_CHILD | WS_VISIBLE, (int)width - 44, 6, 36, 28, g_hwnd, (HMENU)ID_BTN_TAB, hInst, NULL);
+            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 122, 10, (int)width - 226, 26, g_hwnd, (HMENU)ID_EDIT_URL, hInst, NULL);
+        g_btn_go   = CreateWindowW(L"BUTTON", L"Go", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, (int)width - 96, 8, 44, 30, g_hwnd, (HMENU)ID_BTN_GO, hInst, NULL);
+        g_btn_tab  = CreateWindowW(L"BUTTON", L"+", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, (int)width - 46, 8, 36, 30, g_hwnd, (HMENU)ID_BTN_TAB, hInst, NULL);
+
+        if (g_ui_font) {
+            SendMessageW(g_btn_back, WM_SETFONT, (WPARAM)g_ui_font, TRUE);
+            SendMessageW(g_btn_fwd,  WM_SETFONT, (WPARAM)g_ui_font, TRUE);
+            SendMessageW(g_btn_rel,  WM_SETFONT, (WPARAM)g_ui_font, TRUE);
+            SendMessageW(g_edit_url, WM_SETFONT, (WPARAM)g_ui_font, TRUE);
+            SendMessageW(g_btn_go,   WM_SETFONT, (WPARAM)g_ui_font, TRUE);
+            SendMessageW(g_btn_tab,  WM_SETFONT, (WPARAM)g_ui_font, TRUE);
+        }
+        g_orig_edit_proc = (WNDPROC)SetWindowLongPtrW(g_edit_url, GWLP_WNDPROC, (LONG_PTR)url_edit_proc);
     }
     return g_hwnd ? 1 : 0;
 }
@@ -174,40 +219,165 @@ void blood_window_set_url(BloodWindowHandle win, const uint8_t* url_utf8, size_t
     }
 }
 
-BloodSurfaceHandle blood_surface_create(BloodWindowHandle win, uint64_t tab_id) {
-    (void)win; (void)tab_id;
-    return 1;
-}
+BloodSurfaceHandle blood_surface_create(BloodWindowHandle win, uint64_t tab_id) { (void)win; (void)tab_id; return 1; }
+void blood_surface_resize(BloodSurfaceHandle surf, uint32_t width, uint32_t height, float scale) { (void)surf; (void)width; (void)height; (void)scale; }
+void blood_surface_destroy(BloodSurfaceHandle surf) { (void)surf; }
 
-void blood_surface_resize(BloodSurfaceHandle surf, uint32_t width, uint32_t height, float scale) {
-    (void)surf; (void)width; (void)height; (void)scale;
-}
-
-void blood_surface_present_rgba(BloodSurfaceHandle surf, const uint8_t* rgba, size_t byte_len, uint32_t width, uint32_t height) {
+void blood_canvas_begin(BloodSurfaceHandle surf, uint32_t width, uint32_t height, uint8_t r, uint8_t g, uint8_t b) {
     (void)surf;
-    if (!rgba || width == 0 || height == 0 || byte_len < (size_t)width * (size_t)height * 4) return;
-    size_t sz = (size_t)width * (size_t)height * 4;
-    uint8_t* bgra = (uint8_t*)malloc(sz);
-    if (!bgra) return;
-    for (size_t i = 0; i < sz; i += 4) {
-        bgra[i]     = rgba[i + 2];
-        bgra[i + 1] = rgba[i + 1];
-        bgra[i + 2] = rgba[i];
-        bgra[i + 3] = rgba[i + 3];
+    if (width == 0 || height == 0 || !g_hwnd) return;
+    if (!g_mem_dc || g_canvas_w != width || g_canvas_h != height) {
+        if (g_mem_bmp) DeleteObject(g_mem_bmp);
+        if (g_mem_dc) DeleteDC(g_mem_dc);
+        HDC screen = GetDC(g_hwnd);
+        g_mem_dc = CreateCompatibleDC(screen);
+        g_mem_bmp = CreateCompatibleBitmap(screen, (int)width, (int)height);
+        SelectObject(g_mem_dc, g_mem_bmp);
+        ReleaseDC(g_hwnd, screen);
+        g_canvas_w = width;
+        g_canvas_h = height;
     }
-    if (g_fb) free(g_fb);
-    g_fb = bgra;
-    g_fb_w = width;
-    g_fb_h = height;
+    HBRUSH br = CreateSolidBrush(RGB(r, g, b));
+    RECT full = { 0, 0, (LONG)width, (LONG)height };
+    FillRect(g_mem_dc, &full, br);
+    DeleteObject(br);
+}
+
+void blood_canvas_fill_rect(BloodSurfaceHandle surf, float x, float y, float w, float h, uint8_t r, uint8_t g, uint8_t b, uint8_t a, float radius) {
+    (void)surf;
+    if (!g_mem_dc || w <= 0 || h <= 0 || a == 0) return;
+    HBRUSH br = CreateSolidBrush(RGB(r, g, b));
+    HPEN pen = CreatePen(PS_NULL, 0, 0);
+    HGDIOBJ ob = SelectObject(g_mem_dc, br);
+    HGDIOBJ op = SelectObject(g_mem_dc, pen);
+    if (radius > 0.5f) {
+        RoundRect(g_mem_dc, (int)x, (int)y, (int)(x + w), (int)(y + h), (int)(radius * 2), (int)(radius * 2));
+    } else {
+        RECT rc = { (LONG)x, (LONG)y, (LONG)(x + w), (LONG)(y + h) };
+        FillRect(g_mem_dc, &rc, br);
+    }
+    SelectObject(g_mem_dc, ob);
+    SelectObject(g_mem_dc, op);
+    DeleteObject(br);
+    DeleteObject(pen);
+}
+
+void blood_canvas_stroke_rect(BloodSurfaceHandle surf, float x, float y, float w, float h, uint8_t r, uint8_t g, uint8_t b, uint8_t a, float line_w, float radius) {
+    (void)surf;
+    if (!g_mem_dc || w <= 0 || h <= 0 || a == 0) return;
+    HPEN pen = CreatePen(PS_SOLID, (int)(line_w > 1 ? line_w : 1), RGB(r, g, b));
+    HGDIOBJ ob = SelectObject(g_mem_dc, GetStockObject(NULL_BRUSH));
+    HGDIOBJ op = SelectObject(g_mem_dc, pen);
+    if (radius > 0.5f) {
+        RoundRect(g_mem_dc, (int)x, (int)y, (int)(x + w), (int)(y + h), (int)(radius * 2), (int)(radius * 2));
+    } else {
+        Rectangle(g_mem_dc, (int)x, (int)y, (int)(x + w), (int)(y + h));
+    }
+    SelectObject(g_mem_dc, ob);
+    SelectObject(g_mem_dc, op);
+    DeleteObject(pen);
+}
+
+static HFONT make_gdi_font(float font_size, bool bold, bool underline) {
+    int h = -(int)(font_size > 8.0f ? font_size : 14.0f);
+    return CreateFontW(h, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, FALSE, underline ? TRUE : FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+}
+
+void blood_canvas_measure_text(const uint8_t* utf8, size_t len, float font_size, bool bold, float max_w, float* out_w, float* out_h) {
+    if (!utf8 || len == 0) { if (out_w) *out_w = 0; if (out_h) *out_h = font_size * 1.4f; return; }
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, (const char*)utf8, (int)len, NULL, 0);
+    if (wlen <= 0) { if (out_w) *out_w = 0; if (out_h) *out_h = font_size * 1.4f; return; }
+    wchar_t* wbuf = (wchar_t*)malloc((size_t)(wlen + 1) * sizeof(wchar_t));
+    MultiByteToWideChar(CP_UTF8, 0, (const char*)utf8, (int)len, wbuf, wlen);
+    wbuf[wlen] = L'\0';
+
+    HDC dc = g_mem_dc ? g_mem_dc : GetDC(NULL);
+    HFONT f = make_gdi_font(font_size, bold, false);
+    HGDIOBJ of = SelectObject(dc, f);
+    RECT rc = { 0, 0, (LONG)(max_w > 10.0f ? max_w : 10000.0f), 0 };
+    DrawTextW(dc, wbuf, wlen, &rc, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, of);
+    DeleteObject(f);
+    if (!g_mem_dc) ReleaseDC(NULL, dc);
+    free(wbuf);
+    if (out_w) *out_w = (float)(rc.right - rc.left);
+    if (out_h) *out_h = (float)(rc.bottom - rc.top > (LONG)(font_size * 1.3f) ? (rc.bottom - rc.top) : (LONG)(font_size * 1.3f));
+}
+
+void blood_canvas_draw_text(BloodSurfaceHandle surf, float x, float y, float w, float h, const uint8_t* utf8, size_t len, float font_size, bool bold, bool underline, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    (void)surf; (void)a;
+    if (!g_mem_dc || !utf8 || len == 0) return;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, (const char*)utf8, (int)len, NULL, 0);
+    if (wlen <= 0) return;
+    wchar_t* wbuf = (wchar_t*)malloc((size_t)(wlen + 1) * sizeof(wchar_t));
+    MultiByteToWideChar(CP_UTF8, 0, (const char*)utf8, (int)len, wbuf, wlen);
+    wbuf[wlen] = L'\0';
+
+    HFONT f = make_gdi_font(font_size, bold, underline);
+    HGDIOBJ of = SelectObject(g_mem_dc, f);
+    SetBkMode(g_mem_dc, TRANSPARENT);
+    SetTextColor(g_mem_dc, RGB(r, g, b));
+    RECT rc = { (LONG)x, (LONG)y, (LONG)(x + (w > 10 ? w : 2000)), (LONG)(y + (h > 10 ? h : 2000)) };
+    DrawTextW(g_mem_dc, wbuf, wlen, &rc, DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(g_mem_dc, of);
+    DeleteObject(f);
+    free(wbuf);
+}
+
+void blood_canvas_draw_image(BloodSurfaceHandle surf, float x, float y, float w, float h, const uint8_t* img_bytes, size_t img_len) {
+    (void)surf;
+    if (!g_mem_dc || !img_bytes || img_len == 0 || w <= 0 || h <= 0) return;
+    IWICImagingFactory* factory = NULL;
+    if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void**)&factory))) return;
+    IWICStream* stream = NULL;
+    if (SUCCEEDED(factory->lpVtbl->CreateStream(factory, &stream))) {
+        if (SUCCEEDED(stream->lpVtbl->InitializeFromMemory(stream, (BYTE*)img_bytes, (DWORD)img_len))) {
+            IWICBitmapDecoder* dec = NULL;
+            if (SUCCEEDED(factory->lpVtbl->CreateDecoderFromStream(factory, (IStream*)stream, NULL, WICDecodeMetadataCacheOnLoad, &dec))) {
+                IWICBitmapFrameDecode* frame = NULL;
+                if (SUCCEEDED(dec->lpVtbl->GetFrame(dec, 0, &frame))) {
+                    IWICFormatConverter* conv = NULL;
+                    if (SUCCEEDED(factory->lpVtbl->CreateFormatConverter(factory, &conv))) {
+                        if (SUCCEEDED(conv->lpVtbl->Initialize(conv, (IWICBitmapSource*)frame, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom))) {
+                            UINT iw = 0, ih = 0;
+                            conv->lpVtbl->GetSize(conv, &iw, &ih);
+                            if (iw > 0 && ih > 0) {
+                                uint8_t* px = (uint8_t*)malloc((size_t)iw * ih * 4);
+                                if (px && SUCCEEDED(conv->lpVtbl->CopyPixels(conv, NULL, iw * 4, iw * ih * 4, px))) {
+                                    BITMAPINFO bmi = {0};
+                                    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                                    bmi.bmiHeader.biWidth = (LONG)iw;
+                                    bmi.bmiHeader.biHeight = -(LONG)ih;
+                                    bmi.bmiHeader.biPlanes = 1;
+                                    bmi.bmiHeader.biBitCount = 32;
+                                    bmi.bmiHeader.biCompression = BI_RGB;
+                                    SetStretchBltMode(g_mem_dc, HALFTONE);
+                                    StretchDIBits(g_mem_dc, (int)x, (int)y, (int)w, (int)h, 0, 0, (int)iw, (int)ih, px, &bmi, DIB_RGB_COLORS, SRCCOPY);
+                                }
+                                if (px) free(px);
+                            }
+                        }
+                        conv->lpVtbl->Release(conv);
+                    }
+                    frame->lpVtbl->Release(frame);
+                }
+                dec->lpVtbl->Release(dec);
+            }
+        }
+        stream->lpVtbl->Release(stream);
+    }
+    factory->lpVtbl->Release(factory);
+}
+
+void blood_canvas_end(BloodSurfaceHandle surf) {
+    (void)surf;
     if (g_hwnd) {
-        RECT r = { 0, TOOLBAR_H, (LONG)width, (LONG)(height + TOOLBAR_H) };
+        RECT r = { 0, TOOLBAR_H, (LONG)g_canvas_w, (LONG)(g_canvas_h + TOOLBAR_H) };
         InvalidateRect(g_hwnd, &r, FALSE);
         UpdateWindow(g_hwnd);
     }
-}
-
-void blood_surface_destroy(BloodSurfaceHandle surf) {
-    (void)surf;
 }
 
 int32_t blood_poll_event(
@@ -216,18 +386,12 @@ int32_t blood_poll_event(
 ) {
     MSG msg;
     while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
-        if (msg.message == WM_QUIT) {
-            g_should_quit = TRUE;
-            return 1;
-        }
+        if (msg.message == WM_QUIT) { g_should_quit = TRUE; return 1; }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
     if (g_should_quit) return 1;
-    if (g_ev.kind == 0) {
-        Sleep(16);
-        return 0;
-    }
+    if (g_ev.kind == 0) { Sleep(16); return 0; }
     int32_t kind = g_ev.kind;
     if (kind == 2 && out_url_buf && out_url_len) {
         size_t len = strlen(g_ev.url);
@@ -255,13 +419,12 @@ int32_t blood_http_fetch(const uint8_t* url_utf8, size_t url_len, uint8_t* out_b
     uc.dwStructSize = sizeof(uc);
     wchar_t host[256] = {0};
     wchar_t path[1024] = {0};
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = 1024;
+    uc.lpszHostName = host; uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path; uc.dwUrlPathLength = 1024;
     if (!WinHttpCrackUrl(wurl, 0, 0, &uc)) return -1;
 
-    HINTERNET hSess = WinHttpOpen(L"BloodBrowser/0.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET hSess = WinHttpOpen(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) BloodBrowser/0.2",
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSess) return -1;
     HINTERNET hConn = WinHttpConnect(hSess, host, uc.nPort, 0);
     if (!hConn) { WinHttpCloseHandle(hSess); return -1; }

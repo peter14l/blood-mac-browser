@@ -124,6 +124,24 @@ pub fn DomArena.collect_text(a: DomArena, node_id: u64, mut out: str) {
         out
     }
 
+    pub fn DomArena.extract_stylesheet_urls(a: DomArena) -> Vec<str> {
+        let urls = Vec.new<str>()
+        let i = 0u64
+        while i < a.nodes.len() {
+            if a.nodes[i].kind == .Element && a.nodes[i].tag == "link" {
+                if a.get_attr(i, "rel") is .Some(rel) {
+                    if std.text.ascii_lower_str(rel).contains("stylesheet") {
+                        if a.get_attr(i, "href") is .Some(href) {
+                            urls.push(href)
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        urls
+    }
+
     pub fn DomArena.set_text_by_id(mut a: DomArena, target_id: str, new_text: str) -> bool {
         if a.find_by_id(target_id) is .Some(nid) {
             a.nodes[nid].children.clear()
@@ -132,6 +150,92 @@ pub fn DomArena.collect_text(a: DomArena, node_id: u64, mut out: str) {
         }
         false
     }
+
+fn push_utf8_codepoint(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp <= 0x10FFFF {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+pub fn decode_html_entities(raw: str) -> str {
+    let pre = raw
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&copy;", "(c)")
+        .replace("&reg;", "(R)")
+        .replace("&trade;", "(TM)")
+        .replace("&mdash;", "--")
+        .replace("&ndash;", "-")
+        .replace("&hellip;", "...")
+        .replace("&bull;", "*")
+        .replace("&middot;", ".")
+        .replace("&laquo;", "<<")
+        .replace("&raquo;", ">>")
+    if !pre.contains("&#") {
+        return pre
+    }
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    let n = pre.len()
+    while i < n {
+        if i + 2 < n && pre[i..(i + 2)] == "&#" {
+            let semi = i + 2
+            while semi < n && semi < i + 12 && pre.byte(semi) != 59 {
+                semi += 1
+            }
+            if semi < n && pre.byte(semi) == 59 {
+                let body = pre[(i + 2)..semi].clone()
+                let cp = 0u32
+                let ok = false
+                if body.starts_with("x") || body.starts_with("X") {
+                    let h = body[1..body.len()].clone()
+                    let k = 0u64
+                    ok = h.len() > 0
+                    while k < h.len() {
+                        let b = h.byte(k)
+                        let d = if b >= 48 && b <= 57 { b - 48 }
+                            else if b >= 97 && b <= 102 { b - 87 }
+                            else if b >= 65 && b <= 70 { b - 55 }
+                            else { ok = false; 0u8 }
+                        cp = (cp * 16u32) + d.to_u32()
+                        k += 1
+                    }
+                } else {
+                    let p_opt: Option<u64> = try std.num.parse_u64(body)
+                    if p_opt is .Some(v) {
+                        cp = v.to_u32()
+                        ok = true
+                    }
+                }
+                if ok && cp > 0 {
+                    push_utf8_codepoint(mut out, cp)
+                    i = semi + 1
+                    continue
+                }
+            }
+        }
+        out.push_byte(pre.byte(i))
+        i += 1
+    }
+    (try out.to_str()).ok() ?? pre
+}
 
 fn is_void_tag(tag: str) -> bool {
     tag == "br" || tag == "hr" || tag == "img" || tag == "input" || tag == "meta" || tag == "link"
@@ -269,13 +373,7 @@ pub fn parse_html(input: str) -> DomArena {
                 i += 1
             }
             let raw_text = input[start..i].clone()
-            let decoded = raw_text
-                .replace("&amp;", "&")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&nbsp;", " ")
+            let decoded = decode_html_entities(raw_text)
             let trimmed = decoded.trim()
             if !trimmed.is_empty() {
                 let parent_id = stack[stack.len() - 1]
