@@ -359,7 +359,10 @@ pub fn BrowserState.prepare_display_list(mut b: BrowserState, width: u32, height
         let tab_w = 180.0f32
         let tbg = if is_act { nav_bg } else { if b.dark_theme { Color { r: 30, g: 41, b: 59, a: 180 } } else { Color { r: 241, g: 245, b: 249, a: 255 } } }
         let label = b.tabs[ti].title.clone()
-        if label.len() > 19 { label = "${label[0..17]}.." }
+        if label.len() > 19 {
+            let cut = label.floor_char_boundary(17)
+            label = "${label[0..cut]}.."
+        }
         chrome.push(DisplayCmd.FillRect { rect: Rect { x: tx, y: 5.0, w: tab_w, h: 31.0 }, color: tbg, radius: 8.0 })
         chrome.push(DisplayCmd.DrawText {
             rect: Rect { x: tx + 12.0, y: 12.0, w: tab_w - 36.0, h: 20.0 },

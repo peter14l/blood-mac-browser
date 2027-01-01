@@ -126,7 +126,8 @@ fn layout_node(
                 draw_x = area_x
                 draw_y = cur_y + (if row_h > 0.0 { row_h + 4.0 } else { line_h })
             }
-            let chars_per_line = (avail_w / avg_cw).to_u64()
+            let safe_w = if avail_w > 20.0 { avail_w } else { 20.0 }
+            let chars_per_line = (safe_w / avg_cw).to_u64()
             let line_cap = if chars_per_line > 8 { chars_per_line } else { 20 }
             let est_lines = ((txt.len() + line_cap - 1) / line_cap).to_f32()
             let est_h = est_lines * line_h

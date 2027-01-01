@@ -443,8 +443,7 @@ void blood_canvas_draw_image(BloodSurfaceHandle surf, float x, float y, float w,
 void blood_canvas_end(BloodSurfaceHandle surf) {
     (void)surf;
     if (g_hwnd) {
-        InvalidateRect(g_hwnd, NULL, FALSE);
-        UpdateWindow(g_hwnd);
+        RedrawWindow(g_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
     }
 }
 
