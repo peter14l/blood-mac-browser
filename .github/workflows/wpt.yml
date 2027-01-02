@@ -101,6 +101,7 @@ jobs:
 
       - name: Run WPT smoke subset
         shell: pwsh
+        working-directory: wpt
         run: |
           $tests = @(
             "dom/nodes/Element-childElementCount.html",
@@ -111,13 +112,13 @@ jobs:
             "css/selectors/active-after-relayouts.html"
           )
           $wptArgs = @("run", "bloodbrowser") + $tests + @(
-            "--binary", "dist\BrowserBrowser.exe",
+            "--binary", "..\dist\BrowserBrowser.exe",
             "--processes", "1",
             "--no-manifest-update",
             "--no-manifest-download",
             "--yes",
             "--log-mach=-",
-            "--log-wptreport", "wptreport.json"
+            "--log-wptreport", "..\wptreport.json"
           )
           python wpt run @wptArgs
 
@@ -176,6 +177,7 @@ jobs:
           "$env:GITHUB_WORKSPACE\.wpt-venv\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Run selected larger/chunked suite
         shell: pwsh
+        working-directory: wpt
         run: |
           $suite = "${{ inputs.suite }}"
           $chunk = "${{ inputs.chunk }}"
@@ -197,13 +199,13 @@ jobs:
             default { $tests = @("dom/nodes/Element-childElementCount.html","dom/nodes/ChildNode-before.html","dom/nodes/Document-getElementById.html","html/semantics/interfaces.html","html/semantics/disabled-elements/disabledElement.html","css/selectors/active-after-relayouts.html") }
           }
           $wptArgs = @("run", "bloodbrowser") + $tests + @(
-            "--binary", "dist\BrowserBrowser.exe",
+            "--binary", "..\dist\BrowserBrowser.exe",
             "--processes", "1",
             "--no-manifest-update",
             "--no-manifest-download",
             "--yes",
             "--log-mach=-",
-            "--log-wptreport", "wptreport.json"
+            "--log-wptreport", "..\wptreport.json"
           )
           if ($chunk -and $chunk -match "^(\d+)/(\d+)$") {
             $args += @("--total-chunks", $Matches[2], "--this-chunk", $Matches[1])
