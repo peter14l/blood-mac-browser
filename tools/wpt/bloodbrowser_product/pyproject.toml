@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wptrunner-bloodbrowser"
+version = "0.1.0"
+description = "wptrunner product/adapter for BloodBrowser"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.entry-points."wptrunner.products"]
+bloodbrowser = "bloodbrowser_product:get_product"
+
+[tool.setuptools]
+packages = ["bloodbrowser_product"]

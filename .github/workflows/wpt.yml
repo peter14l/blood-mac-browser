@@ -1,0 +1,226 @@
+name: WPT smoke (BloodBrowser)
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Test suite to run"
+        required: false
+        default: "smoke"
+        type: choice
+        options:
+          - smoke
+          - dom
+          - html
+          - css
+          - larger
+      chunk:
+        description: "Chunk index / total for chunked larger runs (e.g. 0/4); leave empty for one chunk"
+        required: false
+        default: ""
+        type: string
+  push:
+    branches:
+      - wpt-smoke
+
+permissions:
+  contents: read
+
+env:
+  WPT_COMMIT: 2aa891eb3024f058cba64dd21b947b49320ecafd
+  BLOOD_VERSION: v0.0.30
+
+jobs:
+  build-windows:
+    name: Build BloodBrowser (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood v0.0.30
+        shell: pwsh
+        run: |
+          $bloodDir = "$env:LOCALAPPDATA\Programs\Blood"
+          New-Item -ItemType Directory -Force -Path $bloodDir | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/$env:BLOOD_VERSION/blood-0.0.30-windows-x86_64.zip" -OutFile "$env:TEMP\blood.zip"
+          Expand-Archive -Path "$env:TEMP\blood.zip" -DestinationPath $bloodDir -Force
+          "$bloodDir\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build
+        shell: pwsh
+        run: |
+          blood --version
+          blood check
+          blood test
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          blood build --release -o dist\BloodBrowser.exe
+
+      - name: Verify size budget
+        shell: pwsh
+        run: |
+          $sizeMB = [math]::Round((Get-Item "dist\BloodBrowser.exe").Length / 1MB, 2)
+          Write-Host "BloodBrowser.exe size: $sizeMB MB"
+          if ($sizeMB -ge 100) { throw "Binary exceeds 100 MB budget ($sizeMB MB)" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BloodBrowser-windows-x64
+          path: dist\BloodBrowser.exe
+
+  wpt-smoke:
+    name: WPT smoke (Windows x64, headless)
+    needs: build-windows
+    runs-on: windows-latest
+    continue-on-error: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: BloodBrowser-windows-x64
+          path: dist
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install product and WPT dependencies
+        shell: pwsh
+        run: |
+          git clone https://github.com/web-platform-tests/wpt.git wpt
+          pushd wpt
+          git checkout $env:WPT_COMMIT
+          popd
+          python -m venv .wpt-venv
+          .\.wpt-venv\Scripts\python.exe -m pip install --upgrade pip
+          .\.wpt-venv\Scripts\python.exe -m pip install -r wpt\tools\wptrunner\requirements.txt
+          .\.wpt-venv\Scripts\python.exe -m pip install -e tools\wpt\bloodbrowser_product
+          $env:VIRTUAL_ENV="$env:GITHUB_WORKSPACE\.wpt-venv" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$env:GITHUB_WORKSPACE\.wpt-venv\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run WPT smoke subset
+        shell: pwsh
+        run: |
+          $tests = @(
+            "dom/nodes/Element-childElementCount.html",
+            "dom/nodes/ChildNode-before.html",
+            "dom/nodes/Document-getElementById.html",
+            "html/semantics/interfaces.html",
+            "html/semantics/disabled-elements/disabledElement.html",
+            "css/selectors/active-after-relayouts.html"
+          )
+          $wptArgs = @("run", "bloodbrowser") + $tests + @(
+            "--binary", "dist\BrowserBrowser.exe",
+            "--processes", "1",
+            "--no-manifest-update",
+            "--no-manifest-download",
+            "--yes",
+            "--log-mach=-",
+            "--log-wptreport", "wptreport.json"
+          )
+          python wpt run @wptArgs
+
+      - name: Upload WPT report and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wpt-smoke-logs
+          path: |
+            wptreport.json
+            wpt_adapter.log
+            wpt.log
+          if-no-files-found: warn
+
+      - name: Summarize result
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path wptreport.json) {
+            $r = Get-Content wptreport.json -Raw | ConvertFrom-Json
+            Write-Host "WPT summary: $($r.summary)"
+            if ($r.tests -and ($r.tests | Where-Object { $_.result -ne "PASS" -and $_.result -ne "NOTRUN" })) {
+              throw "WPT smoke reported non-PASS results; see wptreport.json"
+            }
+          } else {
+            throw "WPT report was not produced (harness/infra failure)"
+          }
+
+  wpt-manual:
+    name: WPT larger/chunked run (manual)
+    if: github.event_name == 'workflow_dispatch'
+    needs: build-windows
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: BloodBrowser-windows-x64
+          path: dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install product and WPT dependencies
+        shell: pwsh
+        run: |
+          git clone https://github.com/web-platform-tests/wpt.git wpt
+          pushd wpt
+          git checkout $env:WPT_COMMIT
+          popd
+          python -m venv .wpt-venv
+          .\.wpt-venv\Scripts\python.exe -m pip install --upgrade pip
+          .\.wpt-venv\Scripts\python.exe -m pip install -r wpt\tools\wptrunner\requirements.txt
+          .\.wpt-venv\Scripts\python.exe -m pip install -e tools\wpt\bloodbrowser_product
+          $env:VIRTUAL_ENV="$env:GITHUB_WORKSPACE\.wpt-venv" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$env:GITHUB_WORKSPACE\.wpt-venv\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Run selected larger/chunked suite
+        shell: pwsh
+        run: |
+          $suite = "${{ inputs.suite }}"
+          $chunk = "${{ inputs.chunk }}"
+          $tests = @()
+          switch ($suite) {
+            "dom" { $tests = @("dom/nodes/Element-childElementCount.html","dom/nodes/ChildNode-before.html","dom/nodes/Document-getElementById.html") }
+            "html" { $tests = @("html/semantics/interfaces.html","html/semantics/disabled-elements/disabledElement.html") }
+            "css" { $tests = @("css/selectors/active-after-relayouts.html") }
+            "larger" {
+              $tests = @(
+                "dom/nodes/Element-childElementCount.html",
+                "dom/nodes/ChildNode-before.html",
+                "dom/nodes/Document-getElementById.html",
+                "html/semantics/interfaces.html",
+                "html/semantics/disabled-elements/disabledElement.html",
+                "css/selectors/active-after-relayouts.html"
+              )
+            }
+            default { $tests = @("dom/nodes/Element-childElementCount.html","dom/nodes/ChildNode-before.html","dom/nodes/Document-getElementById.html","html/semantics/interfaces.html","html/semantics/disabled-elements/disabledElement.html","css/selectors/active-after-relayouts.html") }
+          }
+          $wptArgs = @("run", "bloodbrowser") + $tests + @(
+            "--binary", "dist\BrowserBrowser.exe",
+            "--processes", "1",
+            "--no-manifest-update",
+            "--no-manifest-download",
+            "--yes",
+            "--log-mach=-",
+            "--log-wptreport", "wptreport.json"
+          )
+          if ($chunk -and $chunk -match "^(\d+)/(\d+)$") {
+            $args += @("--total-chunks", $Matches[2], "--this-chunk", $Matches[1])
+          }
+          python wpt run @wptArgs
+      - name: Upload WPT report and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wpt-manual-logs
+          path: |
+            wptreport.json
+            wpt_adapter.log
+            wpt.log
+          if-no-files-found: warn
+      - name: Note scope
+        if: always()
+        shell: pwsh
+        run: |
+          Write-Host "This is a smoke/larger subset run. Full WPT 100% is not claimed."
