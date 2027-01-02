@@ -112,7 +112,7 @@ jobs:
             "html/semantics/disabled-elements/disabledElement.html",
             "css/selectors/active-after-relayouts.html"
           )
-          $wptArgs = @("run", "bloodbrowser") + $tests + @(
+          $wptArgs = @("bloodbrowser") + $tests + @(
             "--binary", "..\dist\BrowserBrowser.exe",
             "--processes", "1",
             "--no-manifest-update",
@@ -200,7 +200,7 @@ jobs:
             }
             default { $tests = @("dom/nodes/Element-childElementCount.html","dom/nodes/ChildNode-before.html","dom/nodes/Document-getElementById.html","html/semantics/interfaces.html","html/semantics/disabled-elements/disabledElement.html","css/selectors/active-after-relayouts.html") }
           }
-          $wptArgs = @("run", "bloodbrowser") + $tests + @(
+          $wptArgs = @("bloodbrowser") + $tests + @(
             "--binary", "..\dist\BrowserBrowser.exe",
             "--processes", "1",
             "--no-manifest-update",
